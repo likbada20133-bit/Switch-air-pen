@@ -10,7 +10,7 @@ jobs:
       - name: Compile NRO
         run: |
           export PATH=$DEVKITPRO/tools/bin:$DEVKITPRO/devkitA64/bin:$PATH
-          aarch64-none-elf-gcc -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -O2 -D__SWITCH__ -D_GNU_SOURCE -I$DEVKITPRO/libnx/include -I$DEVKITPRO/portlibs/switch/include source/main.c -specs=$DEVKITPRO/libnx/switch.specs -L$DEVKITPRO/libnx/lib -L$DEVKITPRO/portlibs/switch/lib -lSDL2 -lnx -lm -o AirPen.elf
+          aarch64-none-elf-gcc -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -O2 -D__SWITCH__ -D_GNU_SOURCE -I$DEVKITPRO/libnx/include source/main.c -specs=$DEVKITPRO/libnx/switch.specs -L$DEVKITPRO/libnx/lib -lnx -lm -o AirPen.elf
           nacptool --create "AirPen" "likbada20133" "1.0.0" AirPen.nacp
           elf2nro AirPen.elf AirPen.nro --nacp=AirPen.nacp
       - name: Upload NRO
