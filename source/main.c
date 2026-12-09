@@ -7,6 +7,13 @@
 
 #define SCREEN_W 1280
 #define SCREEN_H 720
+#define MAX_SEGMENTS 30000
+
+typedef struct {
+    int x0, y0, x1, y1;
+    u8 r, g, b;
+    int radius;
+} LineSegment;
 
 void drawThickLine(SDL_Renderer* renderer, int x0, int y0, int x1, int y1, int radius) {
     int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
@@ -24,21 +31,7 @@ void drawThickLine(SDL_Renderer* renderer, int x0, int y0, int x1, int y1, int r
 }
 
 int main(int argc, char* argv[]) {
-    SDL_Init(SDL_INIT_VIDEO);
-
-    SDL_Window* window = SDL_CreateWindow("AirPen", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, SCREEN_W, SCREEN_H, 0);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-
-    // Создаём текстуру-холст, чтобы рисунок сохранялся между кадрами
-    SDL_Texture* canvas = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, SCREEN_W, SCREEN_H);
-
-    // Заливаем холст белым цветом
-    SDL_SetRenderTarget(renderer, canvas);
-    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-    SDL_RenderClear(renderer);
-    SDL_SetRenderTarget(renderer, NULL);
-
-    // Настройка кнопок и гироскопов Switch
+    // 1. Настройка кнопок и гироскопов Switch
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
@@ -47,11 +40,37 @@ int main(int argc, char* argv[]) {
     int totalHandles = 0;
     totalHandles += hidGetSixAxisSensorHandles(&handles[totalHandles], 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
     totalHandles += hidGetSixAxisSensorHandles(&handles[totalHandles], 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
-    totalHandles += hidGetSixAxisSensorHandles(&handles[totalHandles], 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight);
 
     for (int i = 0; i < totalHandles; i++) {
         hidStartSixAxisSensor(handles[i]);
     }
+
+    // 2. Инициализируем видео строго через программный рендер (без GPU/EGL крашей)
+    if (SDL_Init(SDL_INIT_VIDEO) < 0) {
+        return 0;
+    }
+
+    SDL_Window* window = SDL_CreateWindow("AirPen", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, SCREEN_W, SCREEN_H, 0);
+    if (!window) {
+        SDL_Quit();
+        return 0;
+    }
+
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+    if (!renderer) {
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 0;
+    }
+
+    LineSegment* segments = (LineSegment*)malloc(sizeof(LineSegment) * MAX_SEGMENTS);
+    if (!segments) {
+        SDL_DestroyRenderer(renderer);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 0;
+    }
+    int segmentCount = 0;
 
     float cursorX = SCREEN_W / 2.0f;
     float cursorY = SCREEN_H / 2.0f;
@@ -73,12 +92,15 @@ int main(int argc, char* argv[]) {
 
         if (kDown & HidNpadButton_Plus) break;
 
-        // X — очистить весь лист
+        // X — очистить лист
         if (kDown & HidNpadButton_X) {
-            SDL_SetRenderTarget(renderer, canvas);
-            SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-            SDL_RenderClear(renderer);
-            SDL_SetRenderTarget(renderer, NULL);
+            segmentCount = 0;
+        }
+
+        // B — стереть линию назад
+        if ((kHeld & HidNpadButton_B) && segmentCount > 0) {
+            segmentCount -= 3;
+            if (segmentCount < 0) segmentCount = 0;
         }
 
         // Y — вернуть курсор в центр
@@ -89,15 +111,15 @@ int main(int argc, char* argv[]) {
             prevY = cursorY;
         }
 
-        // A — сменить цвет кисти
+        // A — сменить цвет
         if (kDown & HidNpadButton_A) {
             colorIdx = (colorIdx + 1) % 4;
         }
 
-        // Читаем гироскоп (берём правый сенсор, если их два в паре)
+        // Читаем гироскоп с обнулённой структурой
         float rawVx = 0.0f, rawVy = 0.0f;
         for (int i = 0; i < totalHandles; i++) {
-            HidSixAxisSensorState state;
+            HidSixAxisSensorState state = {0};
             if (hidGetSixAxisSensorStates(handles[i], &state, 1) > 0) {
                 if (fabsf(state.angular_velocity.y) > 0.001f || fabsf(state.angular_velocity.x) > 0.001f) {
                     rawVx = -state.angular_velocity.y;
@@ -122,30 +144,48 @@ int main(int argc, char* argv[]) {
             prevY = cursorY;
         }
 
-        // Если зажата R — рисуем прямо на текстуру холста
-        if (kHeld & HidNpadButton_R) {
-            SDL_SetRenderTarget(renderer, canvas);
-            SDL_SetRenderDrawColor(renderer, colors[colorIdx].r, colors[colorIdx].g, colors[colorIdx].b, 255);
-            drawThickLine(renderer, (int)prevX, (int)prevY, (int)cursorX, (int)cursorY, 4);
-            SDL_SetRenderTarget(renderer, NULL);
+        if ((kHeld & HidNpadButton_R) && segmentCount < MAX_SEGMENTS) {
+            int ix0 = (int)prevX, iy0 = (int)prevY;
+            int ix1 = (int)cursorX, iy1 = (int)cursorY;
+            if (ix0 != ix1 || iy0 != iy1) {
+                segments[segmentCount].x0 = ix0;
+                segments[segmentCount].y0 = iy0;
+                segments[segmentCount].x1 = ix1;
+                segments[segmentCount].y1 = iy1;
+                segments[segmentCount].r = colors[colorIdx].r;
+                segments[segmentCount].g = colors[colorIdx].g;
+                segments[segmentCount].b = colors[colorIdx].b;
+                segments[segmentCount].radius = 4;
+                segmentCount++;
+            }
         }
 
         prevX = cursorX;
         prevY = cursorY;
 
-        // Выводим холст на экран + рисуем курсор поверх него
-        SDL_RenderCopy(renderer, canvas, NULL, NULL);
+        // Белый фон
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+        SDL_RenderClear(renderer);
+
+        // Все линии рисунка
+        for (int i = 0; i < segmentCount; i++) {
+            SDL_SetRenderDrawColor(renderer, segments[i].r, segments[i].g, segments[i].b, 255);
+            drawThickLine(renderer, segments[i].x0, segments[i].y0, segments[i].x1, segments[i].y1, segments[i].radius);
+        }
+
+        // Курсор-прицел
         SDL_SetRenderDrawColor(renderer, colors[colorIdx].r, colors[colorIdx].g, colors[colorIdx].b, 255);
         SDL_Rect cursorRect = { (int)cursorX - 7, (int)cursorY - 7, 14, 14 };
         SDL_RenderFillRect(renderer, &cursorRect);
 
         SDL_RenderPresent(renderer);
+        SDL_Delay(16);
     }
 
+    free(segments);
     for (int i = 0; i < totalHandles; i++) {
         hidStopSixAxisSensor(handles[i]);
     }
-    SDL_DestroyTexture(canvas);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
