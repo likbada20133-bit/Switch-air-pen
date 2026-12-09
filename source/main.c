@@ -5,44 +5,90 @@
 #include <math.h>
 #include <switch.h>
 
-#define CON_W 80
-#define CON_H 45
+#define SCREEN_W 1280
+#define SCREEN_H 720
+
+// Цвета в формате RGBA8888 (little-endian: 0xAABBGGRR)
+#define COLOR_WHITE 0xFFFFFFFF
+#define COLOR_BLACK 0xFF000000
+#define COLOR_RED   0xFF0000FF
+#define COLOR_GRAY  0xFFCCCCCC
+
+static u32 canvas[SCREEN_W * SCREEN_H];
+
+void clearCanvas(void) {
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
+        canvas[i] = COLOR_WHITE;
+    }
+    for (int x = 0; x < SCREEN_W; x++) {
+        canvas[x] = COLOR_GRAY;
+        canvas[(SCREEN_H - 1) * SCREEN_W + x] = COLOR_GRAY;
+    }
+    for (int y = 0; y < SCREEN_H; y++) {
+        canvas[y * SCREEN_W] = COLOR_GRAY;
+        canvas[y * SCREEN_W + (SCREEN_W - 1)] = COLOR_GRAY;
+    }
+}
+
+void drawBrush(int cx, int cy, int radius, u32 color) {
+    for (int dy = -radius; dy <= radius; dy++) {
+        for (int dx = -radius; dx <= radius; dx++) {
+            if (dx * dx + dy * dy <= radius * radius) {
+                int px = cx + dx;
+                int py = cy + dy;
+                if (px >= 1 && px < SCREEN_W - 1 && py >= 1 && py < SCREEN_H - 1) {
+                    canvas[py * SCREEN_W + px] = color;
+                }
+            }
+        }
+    }
+}
+
+void drawLine(int x0, int y0, int x1, int y1, int radius, u32 color) {
+    int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+    int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy, e2;
+
+    while (true) {
+        drawBrush(x0, y0, radius, color);
+        if (x0 == x1 && y0 == y1) break;
+        e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
 
 int main(int argc, char* argv[]) {
-    consoleInit(NULL);
+    NWindow* win = nwindowGetDefault();
+    Framebuffer fb;
+    framebufferCreate(&fb, win, SCREEN_W, SCREEN_H, PIXEL_FORMAT_RGBA_8888, 2);
+    framebufferMakeLinear(&fb);
 
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
     padUpdate(&pad);
 
-    HidSixAxisSensorHandle rawHandles[2];
-    HidSixAxisSensorHandle validHandles[2];
+    HidSixAxisSensorHandle handles[2];
+    int handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
+    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
+    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey);
+    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight);
+
     int validCount = 0;
-
-    int found = hidGetSixAxisSensorHandles(rawHandles, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
-    if (found == 0) found = hidGetSixAxisSensorHandles(rawHandles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
-    if (found == 0) found = hidGetSixAxisSensorHandles(rawHandles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey);
-    if (found == 0) found = hidGetSixAxisSensorHandles(rawHandles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight);
-
-    for (int i = 0; i < found && validCount < 2; i++) {
-        if (R_SUCCEEDED(hidStartSixAxisSensor(rawHandles[i]))) {
-            validHandles[validCount++] = rawHandles[i];
+    for (int i = 0; i < handleCount; i++) {
+        if (R_SUCCEEDED(hidStartSixAxisSensor(handles[i]))) {
+            handles[validCount++] = handles[i];
         }
     }
 
-    bool canvas[CON_H + 1][CON_W + 1];
-    memset(canvas, 0, sizeof(canvas));
+    clearCanvas();
 
-    float curX = CON_W / 2.0f;
-    float curY = CON_H / 2.0f;
+    float curX = SCREEN_W / 2.0f;
+    float curY = SCREEN_H / 2.0f;
     float smoothVx = 0.0f, smoothVy = 0.0f;
-
-    int prevX = (int)curX;
-    int prevY = (int)curY;
-
-    printf("\x1b[47m\x1b[30m\x1b[2J");
-    printf("\x1b[1;2H[AirPen] Sensors: %d | [R] Draw | [B] Clear | [Y] Center | [+] Exit", validCount);
+    int prevDrawX = (int)curX;
+    int prevDrawY = (int)curY;
 
     while (appletMainLoop()) {
         padUpdate(&pad);
@@ -52,26 +98,23 @@ int main(int argc, char* argv[]) {
         if (kDown & HidNpadButton_Plus) break;
 
         if (kDown & HidNpadButton_B) {
-            memset(canvas, 0, sizeof(canvas));
-            printf("\x1b[47m\x1b[30m\x1b[2J");
-            printf("\x1b[1;2H[AirPen] Sensors: %d | [R] Draw | [B] Clear | [Y] Center | [+] Exit", validCount);
+            clearCanvas();
         }
-
         if (kDown & HidNpadButton_Y) {
-            curX = CON_W / 2.0f;
-            curY = CON_H / 2.0f;
+            curX = SCREEN_W / 2.0f;
+            curY = SCREEN_H / 2.0f;
             smoothVx = 0.0f;
             smoothVy = 0.0f;
         }
 
         float gx = 0.0f, gy = 0.0f, gz = 0.0f;
-        for (int i = validCount - 1; i >= 0; i--) {
+        if (validCount > 0) {
             HidSixAxisSensorState st = {0};
-            if (hidGetSixAxisSensorStates(validHandles[i], &st, 1) > 0) {
+            int idx = (validCount > 1) ? 1 : 0;
+            if (hidGetSixAxisSensorStates(handles[idx], &st, 1) > 0) {
                 gx = st.angular_velocity.x;
                 gy = st.angular_velocity.y;
                 gz = st.angular_velocity.z;
-                break;
             }
         }
 
@@ -84,41 +127,50 @@ int main(int argc, char* argv[]) {
         smoothVx = smoothVx * 0.5f + rawVx * 0.5f;
         smoothVy = smoothVy * 0.5f + rawVy * 0.5f;
 
-        curX += smoothVx * 2.5f;
-        curY += smoothVy * 1.3f;
+        curX += smoothVx * 40.0f;
+        curY += smoothVy * 40.0f;
 
+        // Правый стик тоже двигает курсор (на случай если джойкон без гироскопа)
         HidAnalogStickState rStick = padGetStickPos(&pad, 1);
-        if (abs(rStick.x) > 3000) curX += (rStick.x / 32767.0f) * 0.6f;
-        if (abs(rStick.y) > 3000) curY -= (rStick.y / 32767.0f) * 0.35f;
+        if (abs(rStick.x) > 3000) curX += (rStick.x / 32767.0f) * 8.0f;
+        if (abs(rStick.y) > 3000) curY -= (rStick.y / 32767.0f) * 8.0f;
 
-        if (curX < 1.0f) curX = 1.0f;
-        if (curX > (float)CON_W) curX = (float)CON_W;
-        if (curY < 2.0f) curY = 2.0f;
-        if (curY > (float)CON_H) curY = (float)CON_H;
+        if (curX < 15.0f) curX = 15.0f;
+        if (curX > (float)(SCREEN_W - 15)) curX = (float)(SCREEN_W - 15);
+        if (curY < 15.0f) curY = 15.0f;
+        if (curY > (float)(SCREEN_H - 15)) curY = (float)(SCREEN_H - 15);
 
         int ix = (int)curX;
         int iy = (int)curY;
 
-        if (canvas[prevY][prevX]) {
-            printf("\x1b[%d;%dH\x1b[40m \x1b[47m", prevY, prevX);
-        } else {
-            printf("\x1b[%d;%dH\x1b[47m ", prevY, prevX);
+        if (kDown & HidNpadButton_R) {
+            prevDrawX = ix;
+            prevDrawY = iy;
         }
 
         if (kHeld & HidNpadButton_R) {
-            canvas[iy][ix] = true;
-            printf("\x1b[%d;%dH\x1b[40m \x1b[47m", iy, ix);
+            drawLine(prevDrawX, prevDrawY, ix, iy, 4, COLOR_BLACK);
+            prevDrawX = ix;
+            prevDrawY = iy;
         }
 
-        printf("\x1b[%d;%dH\x1b[31m+\x1b[30m", iy, ix);
+        u32 stride;
+        u32* framebuf = (u32*)framebufferBegin(&fb, &stride);
+        u32 stridePixels = stride / sizeof(u32);
 
-        prevX = ix;
-        prevY = iy;
+        for (int y = 0; y < SCREEN_H; y++) {
+            memcpy(&framebuf[y * stridePixels], &canvas[y * SCREEN_W], SCREEN_W * sizeof(u32));
+        }
 
-        consoleUpdate(NULL);
+        for (int d = -10; d <= 10; d++) {
+            framebuf[iy * stridePixels + (ix + d)] = COLOR_RED;
+            framebuf[(iy + d) * stridePixels + ix] = COLOR_RED;
+        }
+
+        framebufferEnd(&fb);
     }
 
-    for (int i = 0; i < validCount; i++) hidStopSixAxisSensor(validHandles[i]);
-    consoleExit(NULL);
+    for (int i = 0; i < validCount; i++) hidStopSixAxisSensor(handles[i]);
+    framebufferClose(&fb);
     return 0;
 }
