@@ -9,7 +9,6 @@
 #define RESAMPLE_N 32
 #define SQUARE_SIZE 250.0f
 #define MAX_TEXT_LEN 1024
-#define PI_VAL 3.14159265f
 #define BOX_X 20
 #define BOX_Y 12
 #define BOX_W 40
@@ -27,12 +26,12 @@ void resample(Point* src, int srcCount, Point* dst) {
     float I = len / (RESAMPLE_N - 1), D = 0.0f;
     *dst = *src;
     int dstIdx = 1, tempCount = srcCount;
-    Point temp[MAX_POINTS * 4];
+    static Point temp[MAX_POINTS * 2];
     for (int i = 0; i < srcCount; i++) temp[i] = src[i];
     for (int i = 1; i < tempCount && dstIdx < RESAMPLE_N; i++) {
         float d = distance(temp[i - 1], temp[i]);
         if (d < 1e-4f) continue;
-        if ((D + d) >= I && tempCount < MAX_POINTS * 4 - 1) {
+        if ((D + d) >= I && tempCount < MAX_POINTS * 2 - 1) {
             Point q = { temp[i - 1].x + ((I - D) / d) * (temp[i].x - temp[i - 1].x), temp[i - 1].y + ((I - D) / d) * (temp[i].y - temp[i - 1].y) };
             dst[dstIdx++] = q;
             for (int j = tempCount; j > i; j--) temp[j] = temp[j - 1];
@@ -74,15 +73,15 @@ void addTemplate(char ch, Point* rawPoints, int count) {
 void initDefaultTemplates() {
     Point ptsS[] = {{85, 15}, {50, 0}, {15, 15}, {25, 40}, {50, 50}, {75, 60}, {85, 85}, {50, 100}, {15, 85}};
     addTemplate('S', ptsS, 9);
+
     Point ptsV[] = {{0, 0}, {25, 50}, {50, 100}, {75, 50}, {100, 0}};
     addTemplate('V', ptsV, 5);
-    Point ptsO_CW[16], ptsO_CCW[16];
-    for (int i = 0; i < 16; i++) {
-        float a1 = -PI_VAL / 2.0f + (2.0f * PI_VAL * i) / 15.0f, a2 = -PI_VAL / 2.0f - (2.0f * PI_VAL * i) / 15.0f;
-        ptsO_CW[i].x = cosf(a1) * 50.0f; ptsO_CW[i].y = sinf(a1) * 50.0f;
-        ptsO_CCW[i].x = cosf(a2) * 50.0f; ptsO_CCW[i].y = sinf(a2) * 50.0f;
-    }
-    addTemplate('O', ptsO_CW, 16); addTemplate('O', ptsO_CCW, 16);
+
+    Point ptsO_CW[] = {{50, 0}, {85, 15}, {100, 50}, {85, 85}, {50, 100}, {15, 85}, {0, 50}, {15, 15}, {50, 0}};
+    addTemplate('O', ptsO_CW, 9);
+
+    Point ptsO_CCW[] = {{50, 0}, {15, 15}, {0, 50}, {15, 85}, {50, 100}, {85, 85}, {100, 50}, {85, 15}, {50, 0}};
+    addTemplate('O', ptsO_CCW, 9);
 }
 
 char recognize(Point* rawPoints, int count, int* outScore) {
@@ -111,7 +110,6 @@ int main(int argc, char* argv[]) {
 
     HidSixAxisSensorHandle handles[2];
     int handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
-    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
     if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight);
     if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No2, HidNpadStyleTag_NpadJoyRight);
     for (int i = 0; i < handleCount; i++) hidStartSixAxisSensor(*(handles + i));
@@ -155,7 +153,7 @@ int main(int argc, char* argv[]) {
         if (handleCount > 0) {
             HidSixAxisSensorState st = {0};
             int idx = (handleCount > 1) ? 1 : 0;
-            if (hidGetSixAxisSensorStates(*(handles + idx), &st, 1) > 0) {
+            if (idx < handleCount && hidGetSixAxisSensorStates(*(handles + idx), &st, 1) > 0) {
                 gx = st.angular_velocity.x; gy = st.angular_velocity.y; gz = st.angular_velocity.z;
             }
         }
