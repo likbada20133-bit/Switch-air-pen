@@ -109,23 +109,12 @@ int main(int argc, char* argv[]) {
     PadState pad;
     padInitializeDefault(&pad);
 
-    HidSixAxisSensorHandle hHand[2], hDual[2], hRight1[1], hRight2[1];
-    int cHand = hidGetSixAxisSensorHandles(hHand, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
-    int cDual = hidGetSixAxisSensorHandles(hDual, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
-    int cRight1 = hidGetSixAxisSensorHandles(hRight1, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight);
-    int cRight2 = hidGetSixAxisSensorHandles(hRight2, 1, HidNpadIdType_No2, HidNpadStyleTag_NpadJoyRight);
-
-    for (int i = 0; i < cHand; i++) hidStartSixAxisSensor(*(hHand + i));
-    for (int i = 0; i < cDual; i++) hidStartSixAxisSensor(*(hDual + i));
-    for (int i = 0; i < cRight1; i++) hidStartSixAxisSensor(*(hRight1 + i));
-    for (int i = 0; i < cRight2; i++) hidStartSixAxisSensor(*(hRight2 + i));
-
-    HidSixAxisSensorHandle rightSensors[5];
-    int totalRight = 0;
-    if (cHand >= 2) rightSensors[totalRight++] = *(hHand + 1);
-    if (cDual >= 2) rightSensors[totalRight++] = *(hDual + 1);
-    if (cRight1 >= 1) rightSensors[totalRight++] = *hRight1;
-    if (cRight2 >= 1) rightSensors[totalRight++] = *hRight2;
+    HidSixAxisSensorHandle handles[2];
+    int handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
+    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
+    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight);
+    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No2, HidNpadStyleTag_NpadJoyRight);
+    for (int i = 0; i < handleCount; i++) hidStartSixAxisSensor(*(handles + i));
 
     initDefaultTemplates();
     Point stroke[MAX_POINTS];
@@ -133,7 +122,7 @@ int main(int argc, char* argv[]) {
     float curX = 0.0f, curY = 0.0f, smoothVx = 0.0f, smoothVy = 0.0f;
     char textBuffer[MAX_TEXT_LEN] = "";
 
-    printf("\x1b[1;1H=== Air-pen: Air will (Sensors: %d) ===", totalRight);
+    printf("\x1b[1;1H=== Air-pen: Air will (Sensors: %d) ===", handleCount);
     printf("\x1b[3;1H[Hold R]  : Draw in the air");
     printf("\x1b[4;1H[A]       : Space | [B] : Backspace | [Y] : Center");
     printf("\x1b[5;1H[X]       : Save to sdmc:/air_notes.txt");
@@ -162,12 +151,12 @@ int main(int argc, char* argv[]) {
         }
         if (kDown & HidNpadButton_R) { strokeLen = 0; curX = 0.0f; curY = 0.0f; smoothVx = 0.0f; smoothVy = 0.0f; }
 
-        float bestMag = 0.0f, gx = 0.0f, gy = 0.0f, gz = 0.0f;
-        for (int i = 0; i < totalRight; i++) {
+        float gx = 0.0f, gy = 0.0f, gz = 0.0f;
+        if (handleCount > 0) {
             HidSixAxisSensorState st = {0};
-            if (hidGetSixAxisSensorStates(*(rightSensors + i), &st, 1) > 0) {
-                float mag = fabsf(st.angular_velocity.x) + fabsf(st.angular_velocity.y) + fabsf(st.angular_velocity.z);
-                if (mag > bestMag) { bestMag = mag; gx = st.angular_velocity.x; gy = st.angular_velocity.y; gz = st.angular_velocity.z; }
+            int idx = (handleCount > 1) ? 1 : 0;
+            if (hidGetSixAxisSensorStates(*(handles + idx), &st, 1) > 0) {
+                gx = st.angular_velocity.x; gy = st.angular_velocity.y; gz = st.angular_velocity.z;
             }
         }
 
@@ -199,10 +188,7 @@ int main(int argc, char* argv[]) {
         consoleUpdate(NULL);
     }
 
-    for (int i = 0; i < cHand; i++) hidStopSixAxisSensor(*(hHand + i));
-    for (int i = 0; i < cDual; i++) hidStopSixAxisSensor(*(hDual + i));
-    for (int i = 0; i < cRight1; i++) hidStopSixAxisSensor(*(hRight1 + i));
-    for (int i = 0; i < cRight2; i++) hidStopSixAxisSensor(*(hRight2 + i));
+    for (int i = 0; i < handleCount; i++) hidStopSixAxisSensor(*(handles + i));
     consoleExit(NULL);
     return 0;
 }
