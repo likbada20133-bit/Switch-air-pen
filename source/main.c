@@ -5,161 +5,109 @@
 #include <math.h>
 #include <switch.h>
 
-#define MAX_POINTS 512
-#define RESAMPLE_N 32
-#define SQUARE_SIZE 250.0f
-#define MAX_TEXT_LEN 1024
-#define BOX_X 20
-#define BOX_Y 10
-#define BOX_W 40
-#define BOX_H 16
+#define SCREEN_W 1280
+#define SCREEN_H 720
 
-typedef struct { float x; float y; } Point;
-typedef struct { char character; Point points[RESAMPLE_N]; } GestureTemplate;
+// Цвета в формате RGBA8888 (little-endian: 0xAABBGGRR)
+#define COLOR_WHITE 0xFFFFFFFF
+#define COLOR_BLACK 0xFF000000
+#define COLOR_RED   0xFF0000FF
+#define COLOR_GRAY  0xFFCCCCCC
 
-float distance(Point p1, Point p2) {
-    float dx = p2.x - p1.x, dy = p2.y - p1.y;
-    return sqrtf(dx * dx + dy * dy);
-}
+static u32 canvas[SCREEN_W * SCREEN_H];
 
-float pathLength(Point* pts, int count) {
-    float d = 0.0f;
-    for (int i = 1; i < count; i++) d += distance(pts[i - 1], pts[i]);
-    return d;
-}
-
-void resample(Point* src, int srcCount, Point* dst) {
-    float len = pathLength(src, srcCount);
-    if (len < 1e-3f) {
-        for (int i = 0; i < RESAMPLE_N; i++) dst[i] = *src;
-        return;
+void clearCanvas(void) {
+    for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
+        canvas[i] = COLOR_WHITE;
     }
-    float I = len / (RESAMPLE_N - 1), D = 0.0f;
-    *dst = *src;
-    int dstIdx = 1, tempCount = srcCount;
-    static Point temp[MAX_POINTS * 2];
-    for (int i = 0; i < srcCount; i++) temp[i] = src[i];
+    // Серая рамка по краям холста
+    for (int x = 0; x < SCREEN_W; x++) {
+        canvas[x] = COLOR_GRAY;
+        canvas[(SCREEN_H - 1) * SCREEN_W + x] = COLOR_GRAY;
+    }
+    for (int y = 0; y < SCREEN_H; y++) {
+        canvas[y * SCREEN_W] = COLOR_GRAY;
+        canvas[y * SCREEN_W + (SCREEN_W - 1)] = COLOR_GRAY;
+    }
+}
 
-    for (int i = 1; i < tempCount && dstIdx < RESAMPLE_N; i++) {
-        float d = distance(temp[i - 1], temp[i]);
-        if (d < 1e-4f) continue;
-        if ((D + d) >= I && tempCount < MAX_POINTS * 2 - 1) {
-            Point q = {
-                temp[i - 1].x + ((I - D) / d) * (temp[i].x - temp[i - 1].x),
-                temp[i - 1].y + ((I - D) / d) * (temp[i].y - temp[i - 1].y)
-            };
-            dst[dstIdx++] = q;
-            for (int j = tempCount; j > i; j--) temp[j] = temp[j - 1];
-            temp[i] = q;
-            tempCount++;
-            D = 0.0f;
-        } else {
-            D += d;
+void drawBrush(int cx, int cy, int radius, u32 color) {
+    for (int dy = -radius; dy <= radius; dy++) {
+        for (int dx = -radius; dx <= radius; dx++) {
+            if (dx * dx + dy * dy <= radius * radius) {
+                int px = cx + dx;
+                int py = cy + dy;
+                if (px >= 1 && px < SCREEN_W - 1 && py >= 1 && py < SCREEN_H - 1) {
+                    canvas[py * SCREEN_W + px] = color;
+                }
+            }
         }
     }
-    while (dstIdx < RESAMPLE_N) dst[dstIdx++] = temp[tempCount - 1];
 }
 
-void normalizeGesture(Point* pts) {
-    float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
-    for (int i = 0; i < RESAMPLE_N; i++) {
-        if (pts[i].x < minX) minX = pts[i].x;
-        if (pts[i].x > maxX) maxX = pts[i].x;
-        if (pts[i].y < minY) minY = pts[i].y;
-        if (pts[i].y > maxY) maxY = pts[i].y;
-    }
-    float width = maxX - minX;
-    float height = maxY - minY;
-    float scale = fmaxf(width, height);
-    if (scale < 1e-3f) scale = 1.0f;
+void drawLine(int x0, int y0, int x1, int y1, int radius, u32 color) {
+    int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+    int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy, e2;
 
-    float cx = 0.0f, cy = 0.0f;
-    for (int i = 0; i < RESAMPLE_N; i++) {
-        pts[i].x = (pts[i].x - minX) * (SQUARE_SIZE / scale);
-        pts[i].y = (pts[i].y - minY) * (SQUARE_SIZE / scale);
-        cx += pts[i].x;
-        cy += pts[i].y;
-    }
-    cx /= RESAMPLE_N;
-    cy /= RESAMPLE_N;
-
-    for (int i = 0; i < RESAMPLE_N; i++) {
-        pts[i].x -= cx;
-        pts[i].y -= cy;
+    while (true) {
+        drawBrush(x0, y0, radius, color);
+        if (x0 == x1 && y0 == y1) break;
+        e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
     }
 }
 
-float pathDistance(Point* a, Point* b) {
-    float d = 0.0f;
-    for (int i = 0; i < RESAMPLE_N; i++) d += distance(a[i], b[i]);
-    return d / RESAMPLE_N;
-}
+void saveBMP(const char* filename) {
+    FILE* f = fopen(filename, "wb");
+    if (!f) return;
 
-GestureTemplate templates[16];
-int templateCount = 0;
+    u32 rowSize = SCREEN_W * 3;
+    u32 dataSize = rowSize * SCREEN_H;
+    u32 fileSize = 54 + dataSize;
 
-void addTemplate(char ch, Point* rawPoints, int count) {
-    if (templateCount >= 16) return;
-    templates[templateCount].character = ch;
-    resample(rawPoints, count, templates[templateCount].points);
-    normalizeGesture(templates[templateCount].points);
-    templateCount++;
-}
+    u8 header[54] = {
+        'B','M',
+        (u8)(fileSize), (u8)(fileSize >> 8), (u8)(fileSize >> 16), (u8)(fileSize >> 24),
+        0,0, 0,0,
+        54,0,0,0,
+        40,0,0,0,
+        (u8)(SCREEN_W), (u8)(SCREEN_W >> 8), 0, 0,
+        (u8)(SCREEN_H), (u8)(SCREEN_H >> 8), 0, 0,
+        1,0, 24,0,
+        0,0,0,0,
+        (u8)(dataSize), (u8)(dataSize >> 8), (u8)(dataSize >> 16), (u8)(dataSize >> 24),
+        0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0
+    };
+    fwrite(header, 1, 54, f);
 
-void initDefaultTemplates() {
-    Point ptsS[] = {{85, 15}, {50, 0}, {15, 15}, {25, 40}, {50, 50}, {75, 60}, {85, 85}, {50, 100}, {15, 85}};
-    addTemplate('S', ptsS, 9);
-
-    Point ptsV[] = {{0, 0}, {25, 50}, {50, 100}, {75, 50}, {100, 0}};
-    addTemplate('V', ptsV, 5);
-
-    Point ptsO_CW[] = {{50, 0}, {85, 15}, {100, 50}, {85, 85}, {50, 100}, {15, 85}, {0, 50}, {15, 15}, {50, 0}};
-    addTemplate('O', ptsO_CW, 9);
-
-    Point ptsO_CCW[] = {{50, 0}, {15, 15}, {0, 50}, {15, 85}, {50, 100}, {85, 85}, {100, 50}, {85, 15}, {50, 0}};
-    addTemplate('O', ptsO_CCW, 9);
-}
-
-char recognize(Point* rawPoints, int count, int* outScore) {
-    *outScore = 0;
-    if (count < 8 || pathLength(rawPoints, count) < 35.0f) return '?';
-
-    Point candidate[RESAMPLE_N];
-    resample(rawPoints, count, candidate);
-    normalizeGesture(candidate);
-
-    float bestDist = 1e9f;
-    char bestChar = '?';
-    for (int i = 0; i < templateCount; i++) {
-        float d = pathDistance(candidate, templates[i].points);
-        if (d < bestDist) {
-            bestDist = d;
-            bestChar = templates[i].character;
+    u8* row = (u8*)malloc(rowSize);
+    if (row) {
+        for (int y = SCREEN_H - 1; y >= 0; y--) {
+            for (int x = 0; x < SCREEN_W; x++) {
+                u32 c = canvas[y * SCREEN_W + x];
+                row[x * 3 + 0] = (u8)((c >> 16) & 0xFF); // B
+                row[x * 3 + 1] = (u8)((c >> 8)  & 0xFF); // G
+                row[x * 3 + 2] = (u8)(c & 0xFF);         // R
+            }
+            fwrite(row, 1, rowSize, f);
         }
+        free(row);
     }
-
-    float fullDiag = sqrtf(SQUARE_SIZE * SQUARE_SIZE + SQUARE_SIZE * SQUARE_SIZE);
-    float score = (1.0f - (bestDist / fullDiag)) * 100.0f;
-    if (score < 0.0f) score = 0.0f;
-    if (score > 100.0f) score = 100.0f;
-    *outScore = (int)score;
-
-    return (*outScore < 60) ? '?' : bestChar;
-}
-
-void clearBox() {
-    for (int y = 1; y <= BOX_H; y++) {
-        printf("\x1b[%d;%dH%*s", BOX_Y + y, BOX_X + 1, BOX_W, "");
-    }
+    fclose(f);
 }
 
 int main(int argc, char* argv[]) {
-    consoleInit(NULL);
+    NWindow* win = nwindowGetDefault();
+    Framebuffer fb;
+    framebufferCreate(&fb, win, SCREEN_W, SCREEN_H, PIXEL_FORMAT_RGBA_8888, 2);
+    framebufferMakeLinear(&fb);
+
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
 
-    // Поиск гироскопа во всех режимах (Handheld, JoyDual, Pro Controller, одиночный правый Joy-Con)
     HidSixAxisSensorHandle handles[2];
     int handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
     if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
@@ -167,122 +115,94 @@ int main(int argc, char* argv[]) {
     if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight);
     for (int i = 0; i < handleCount; i++) hidStartSixAxisSensor(handles[i]);
 
-    initDefaultTemplates();
-    Point stroke[MAX_POINTS];
-    int strokeLen = 0;
-    int prevCursorX = BOX_X + BOX_W / 2;
-    int prevCursorY = BOX_Y + BOX_H / 2;
-    int textLen = 0;
-    float curX = 0.0f, curY = 0.0f, smoothVx = 0.0f, smoothVy = 0.0f;
-    char textBuffer[MAX_TEXT_LEN] = "";
+    clearCanvas();
 
-    printf("\x1b[1;1H=== Air-pen (Sensors: %d) ===", handleCount);
-    printf("\x1b[3;1H[Hold R]  : Draw in the air");
-    printf("\x1b[4;1H[A]       : Space | [B] : Backspace | [Y] : Center");
-    printf("\x1b[5;1H[X]       : Save to sdmc:/air_notes.txt");
-    printf("\x1b[6;1H[Plus]    : Exit");
-    printf("\x1b[8;1HLetters: S, V, O");
-
-    // Отрисовка рамки
-    for (int y = 0; y <= BOX_H + 1; y++) {
-        for (int x = 0; x <= BOX_W + 1; x++) {
-            if (y == 0 || y == BOX_H + 1 || x == 0 || x == BOX_W + 1) {
-                printf("\x1b[%d;%dH#", BOX_Y + y, BOX_X + x);
-            }
-        }
-    }
+    float curX = SCREEN_W / 2.0f;
+    float curY = SCREEN_H / 2.0f;
+    float smoothVx = 0.0f, smoothVy = 0.0f;
+    int prevDrawX = (int)curX;
+    int prevDrawY = (int)curY;
 
     while (appletMainLoop()) {
         padUpdate(&pad);
         u64 kDown = padGetButtonsDown(&pad);
         u64 kHeld = padGetButtons(&pad);
-        u64 kUp = padGetButtonsUp(&pad);
 
         if (kDown & HidNpadButton_Plus) break;
 
-        if ((kDown & HidNpadButton_A) && textLen < MAX_TEXT_LEN - 1) {
-            textBuffer[textLen++] = ' ';
-            textBuffer[textLen] = '\0';
-        }
-        if ((kDown & HidNpadButton_B) && textLen > 0) {
-            textBuffer[--textLen] = '\0';
+        if (kDown & HidNpadButton_B) {
+            clearCanvas();
         }
         if (kDown & HidNpadButton_Y) {
-            curX = 0.0f; curY = 0.0f; smoothVx = 0.0f; smoothVy = 0.0f;
-            clearBox();
+            curX = SCREEN_W / 2.0f;
+            curY = SCREEN_H / 2.0f;
+            smoothVx = 0.0f;
+            smoothVy = 0.0f;
         }
         if (kDown & HidNpadButton_X) {
-            FILE* f = fopen("sdmc:/air_notes.txt", "w");
-            if (f) {
-                fwrite(textBuffer, 1, textLen, f);
-                fclose(f);
-                printf("\x1b[32;1HSaved to sdmc:/air_notes.txt!   ");
-            }
-        }
-        if (kDown & HidNpadButton_R) {
-            strokeLen = 0;
-            curX = 0.0f; curY = 0.0f; smoothVx = 0.0f; smoothVy = 0.0f;
-            clearBox();
+            saveBMP("sdmc:/air_paint.bmp");
         }
 
-        float gx = 0.0f, gy = 0.0f, gz = 0.0f;
+        float gx = 0.0f, gz = 0.0f;
         if (handleCount > 0) {
             HidSixAxisSensorState st = {0};
-            int idx = (handleCount > 1) ? 1 : 0; // Берем правый Joy-Con, если их два
+            int idx = (handleCount > 1) ? 1 : 0;
             if (hidGetSixAxisSensorStates(handles[idx], &st, 1) > 0) {
                 gx = st.angular_velocity.x;
-                gy = st.angular_velocity.y;
                 gz = st.angular_velocity.z;
             }
         }
 
-        float rawVx = -(gy + gz);
+        float rawVx = -gz;
         float rawVy = -gx;
+
         if (fabsf(rawVx) < 0.02f) rawVx = 0.0f;
         if (fabsf(rawVy) < 0.02f) rawVy = 0.0f;
 
-        smoothVx = smoothVx * 0.6f + rawVx * 0.4f;
-        smoothVy = smoothVy * 0.6f + rawVy * 0.4f;
-        curX += smoothVx * 22.0f;
-        curY += smoothVy * 22.0f;
+        smoothVx = smoothVx * 0.5f + rawVx * 0.5f;
+        smoothVy = smoothVy * 0.5f + rawVy * 0.5f;
 
-        if ((kHeld & HidNpadButton_R) && strokeLen < MAX_POINTS) {
-            stroke[strokeLen].x = curX;
-            stroke[strokeLen].y = curY;
-            strokeLen++;
+        curX += smoothVx * 35.0f;
+        curY += smoothVy * 35.0f;
+
+        // Безопасные отступы от краёв экрана (15 пикселей)
+        if (curX < 15.0f) curX = 15.0f;
+        if (curX > (float)(SCREEN_W - 15)) curX = (float)(SCREEN_W - 15);
+        if (curY < 15.0f) curY = 15.0f;
+        if (curY > (float)(SCREEN_H - 15)) curY = (float)(SCREEN_H - 15);
+
+        int ix = (int)curX;
+        int iy = (int)curY;
+
+        if (kDown & HidNpadButton_R) {
+            prevDrawX = ix;
+            prevDrawY = iy;
         }
 
-        if (kUp & HidNpadButton_R) {
-            int score = 0;
-            char recognized = recognize(stroke, strokeLen, &score);
-            if (recognized != '?' && textLen < MAX_TEXT_LEN - 1) {
-                textBuffer[textLen++] = recognized;
-                textBuffer[textLen] = '\0';
-            }
-            clearBox();
-            printf("\x1b[30;1HPoints: %d | Match: %d%% | Result: %c      ", strokeLen, score, recognized);
+        if (kHeld & HidNpadButton_R) {
+            drawLine(prevDrawX, prevDrawY, ix, iy, 4, COLOR_BLACK);
+            prevDrawX = ix;
+            prevDrawY = iy;
         }
 
-        // Если R зажата — оставляем след '.', если не зажата — стираем старый курсор
-        printf("\x1b[%d;%dH%c", prevCursorY, prevCursorX, (kHeld & HidNpadButton_R) ? '.' : ' ');
+        u32 stride;
+        u32* framebuf = (u32*)framebufferBegin(&fb, &stride);
+        u32 stridePixels = stride / sizeof(u32);
 
-        int cursorX = BOX_X + (BOX_W / 2) + (int)(curX * 0.15f);
-        int cursorY = BOX_Y + (BOX_H / 2) + (int)(curY * 0.08f);
-        if (cursorX < BOX_X + 1) cursorX = BOX_X + 1;
-        if (cursorX > BOX_X + BOX_W) cursorX = BOX_X + BOX_W;
-        if (cursorY < BOX_Y + 1) cursorY = BOX_Y + 1;
-        if (cursorY > BOX_Y + BOX_H) cursorY = BOX_Y + BOX_H;
+        for (int y = 0; y < SCREEN_H; y++) {
+            memcpy(&framebuf[y * stridePixels], &canvas[y * SCREEN_W], SCREEN_W * sizeof(u32));
+        }
 
-        printf("\x1b[%d;%dH%c", cursorY, cursorX, (kHeld & HidNpadButton_R) ? '*' : '+');
-        prevCursorX = cursorX;
-        prevCursorY = cursorY;
+        // Красный прицел-курсор
+        for (int d = -10; d <= 10; d++) {
+            framebuf[iy * stridePixels + (ix + d)] = COLOR_RED;
+            framebuf[(iy + d) * stridePixels + ix] = COLOR_RED;
+        }
 
-        printf("\x1b[28;1HText: %s_   ", textBuffer);
-
-        consoleUpdate(NULL);
+        framebufferEnd(&fb);
     }
 
     for (int i = 0; i < handleCount; i++) hidStopSixAxisSensor(handles[i]);
-    consoleExit(NULL);
+    framebufferClose(&fb);
     return 0;
 }
