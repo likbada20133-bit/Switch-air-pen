@@ -12,6 +12,7 @@
 #define COLOR_WHITE 0xFFFFFFFF
 #define COLOR_BLACK 0xFF000000
 #define COLOR_RED   0xFF0000FF
+#define COLOR_GREEN 0xFF00FF00
 #define COLOR_GRAY  0xFFCCCCCC
 
 static u32 canvas[SCREEN_W * SCREEN_H];
@@ -20,7 +21,6 @@ void clearCanvas(void) {
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
         canvas[i] = COLOR_WHITE;
     }
-    // Серая рамка по краям холста
     for (int x = 0; x < SCREEN_W; x++) {
         canvas[x] = COLOR_GRAY;
         canvas[(SCREEN_H - 1) * SCREEN_W + x] = COLOR_GRAY;
@@ -87,15 +87,41 @@ void saveBMP(const char* filename) {
         for (int y = SCREEN_H - 1; y >= 0; y--) {
             for (int x = 0; x < SCREEN_W; x++) {
                 u32 c = canvas[y * SCREEN_W + x];
-                row[x * 3 + 0] = (u8)((c >> 16) & 0xFF); // B
-                row[x * 3 + 1] = (u8)((c >> 8)  & 0xFF); // G
-                row[x * 3 + 2] = (u8)(c & 0xFF);         // R
+                row[x * 3 + 0] = (u8)((c >> 16) & 0xFF);
+                row[x * 3 + 1] = (u8)((c >> 8)  & 0xFF);
+                row[x * 3 + 2] = (u8)(c & 0xFF);
             }
             fwrite(row, 1, rowSize, f);
         }
         free(row);
     }
     fclose(f);
+}
+
+int initSensors(HidSixAxisSensorHandle* handles, u32 styleSet) {
+    int count = 0;
+    if (styleSet & HidNpadStyleTag_NpadHandheld) {
+        count = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
+    } else if (styleSet & HidNpadStyleTag_NpadJoyDual) {
+        count = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
+    } else if (styleSet & HidNpadStyleTag_NpadFullKey) {
+        count = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey);
+    } else if (styleSet & HidNpadStyleTag_NpadJoyRight) {
+        count = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight);
+    } else if (styleSet & HidNpadStyleTag_NpadJoyLeft) {
+        count = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyLeft);
+    }
+
+    // Запасной перебор, если styleSet ещё не определился
+    if (count == 0) count = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
+    if (count == 0) count = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
+    if (count == 0) count = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight);
+    if (count == 0) count = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey);
+
+    for (int i = 0; i < count; i++) {
+        hidStartSixAxisSensor(handles[i]);
+    }
+    return count;
 }
 
 int main(int argc, char* argv[]) {
@@ -108,12 +134,12 @@ int main(int argc, char* argv[]) {
     PadState pad;
     padInitializeDefault(&pad);
 
+    // Первый опрос геймпада ДО инициализации датчиков, чтобы система увидела контроллер
+    padUpdate(&pad);
+    u32 currentStyle = padGetStyleSet(&pad);
+
     HidSixAxisSensorHandle handles[2];
-    int handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
-    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
-    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey);
-    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight);
-    for (int i = 0; i < handleCount; i++) hidStartSixAxisSensor(handles[i]);
+    int handleCount = initSensors(handles, currentStyle);
 
     clearCanvas();
 
@@ -127,12 +153,17 @@ int main(int argc, char* argv[]) {
         padUpdate(&pad);
         u64 kDown = padGetButtonsDown(&pad);
         u64 kHeld = padGetButtons(&pad);
+        u32 newStyle = padGetStyleSet(&pad);
+
+        // Если режим контроллера изменился (например, отстегнули Joy-Con) — перезапускаем датчики
+        if (newStyle != currentStyle || handleCount == 0) {
+            for (int i = 0; i < handleCount; i++) hidStopSixAxisSensor(handles[i]);
+            currentStyle = newStyle;
+            handleCount = initSensors(handles, currentStyle);
+        }
 
         if (kDown & HidNpadButton_Plus) break;
-
-        if (kDown & HidNpadButton_B) {
-            clearCanvas();
-        }
+        if (kDown & HidNpadButton_B) clearCanvas();
         if (kDown & HidNpadButton_Y) {
             curX = SCREEN_W / 2.0f;
             curY = SCREEN_H / 2.0f;
@@ -143,29 +174,44 @@ int main(int argc, char* argv[]) {
             saveBMP("sdmc:/air_paint.bmp");
         }
 
-        float gx = 0.0f, gz = 0.0f;
+        float gx = 0.0f, gy = 0.0f, gz = 0.0f;
+        bool sensorActive = false;
+
         if (handleCount > 0) {
             HidSixAxisSensorState st = {0};
+            // Пробуем сначала правый контроллер (индекс 1), если данных нет — берём 0
             int idx = (handleCount > 1) ? 1 : 0;
             if (hidGetSixAxisSensorStates(handles[idx], &st, 1) > 0) {
                 gx = st.angular_velocity.x;
+                gy = st.angular_velocity.y;
                 gz = st.angular_velocity.z;
+                sensorActive = true;
+            } else if (idx == 1 && hidGetSixAxisSensorStates(handles[0], &st, 1) > 0) {
+                gx = st.angular_velocity.x;
+                gy = st.angular_velocity.y;
+                gz = st.angular_velocity.z;
+                sensorActive = true;
             }
         }
 
-        float rawVx = -gz;
+        // Учитываем все оси (и в вертикальном хвате, и в горизонтальном/портативном)
+        float rawVx = -(gz + gy * 0.5f);
         float rawVy = -gx;
 
-        if (fabsf(rawVx) < 0.02f) rawVx = 0.0f;
-        if (fabsf(rawVy) < 0.02f) rawVy = 0.0f;
+        if (fabsf(rawVx) < 0.015f) rawVx = 0.0f;
+        if (fabsf(rawVy) < 0.015f) rawVy = 0.0f;
 
         smoothVx = smoothVx * 0.5f + rawVx * 0.5f;
         smoothVy = smoothVy * 0.5f + rawVy * 0.5f;
 
-        curX += smoothVx * 35.0f;
-        curY += smoothVy * 35.0f;
+        curX += smoothVx * 40.0f;
+        curY += smoothVy * 40.0f;
 
-        // Безопасные отступы от краёв экрана (15 пикселей)
+        // Запасное управление правым стиком (если гироскопа нет или для точной доводки)
+        HidAnalogStickState rStick = padGetStickPos(&pad, 1);
+        if (abs(rStick.x) > 3000) curX += (rStick.x / 32767.0f) * 8.0f;
+        if (abs(rStick.y) > 3000) curY -= (rStick.y / 32767.0f) * 8.0f;
+
         if (curX < 15.0f) curX = 15.0f;
         if (curX > (float)(SCREEN_W - 15)) curX = (float)(SCREEN_W - 15);
         if (curY < 15.0f) curY = 15.0f;
@@ -191,6 +237,14 @@ int main(int argc, char* argv[]) {
 
         for (int y = 0; y < SCREEN_H; y++) {
             memcpy(&framebuf[y * stridePixels], &canvas[y * SCREEN_W], SCREEN_W * sizeof(u32));
+        }
+
+        // Индикатор датчика в левом верхнем углу (Зелёный = гироскоп работает, Красный = не найден)
+        u32 statusColor = sensorActive ? COLOR_GREEN : COLOR_RED;
+        for (int sy = 20; sy < 40; sy++) {
+            for (int sx = 20; sx < 40; sx++) {
+                framebuf[sy * stridePixels + sx] = statusColor;
+            }
         }
 
         // Красный прицел-курсор
