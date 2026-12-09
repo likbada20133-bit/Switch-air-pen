@@ -6,19 +6,12 @@ jobs:
     container: devkitpro/devkita64:latest
     steps:
       - uses: actions/checkout@v4
-      - name: Generate Icon and Compile NRO
+      - name: Compile NRO
         run: |
           export PATH=$DEVKITPRO/tools/bin:$DEVKITPRO/devkitA64/bin:$PATH
-          apt-get update --allow-releaseinfo-change 2>/dev/null || true
-          apt-get install -y python3-pil fonts-dejavu-core 2>/dev/null || python3 -m pip install pillow --break-system-packages 2>/dev/null || true
-          python3 -c 'import glob; from PIL import Image, ImageDraw, ImageFont; img = Image.new("RGB", (256, 256), (10, 10, 14)); d = ImageDraw.Draw(img); b, r, w = (0, 195, 227), (255, 69, 84), 8; d.rectangle([0,0,128,w], fill=b); d.rectangle([128,0,256,w], fill=r); d.rectangle([0,256-w,128,256], fill=b); d.rectangle([128,256-w,256,256], fill=r); d.rectangle([0,0,w,256], fill=b); d.rectangle([256-w,0,256,256], fill=r); cloud = lambda cx, cy, sc, col: ([d.ellipse([cx+int((dx-rad)*sc), cy+int((dy-rad)*sc), cx+int((dx+rad)*sc), cy+int((dy+rad)*sc)], fill=col) for dx, dy, rad in [(-36,4,22),(-14,-14,28),(16,-12,26),(38,6,20)]], d.rectangle([cx-int(38*sc), cy+int(2*sc), cx+int(38*sc), cy+int(26*sc)], fill=col)); cloud(152,66,0.85,(75,85,105)); cloud(134,78,0.92,(155,165,185)); cloud(114,92,1.0,(255,255,255)); fonts = glob.glob("/usr/share/fonts/**/*DejaVuSans-Bold*.ttf", recursive=True) + glob.glob("/usr/share/fonts/**/*Bold*.ttf", recursive=True); def_font = lambda sz: ImageFont.load_default(size=sz) if "size" in ImageFont.load_default.__code__.co_varnames else ImageFont.load_default(); f1 = ImageFont.truetype(fonts[0], 28) if fonts else def_font(28); f2 = ImageFont.truetype(fonts[0], 19) if fonts else def_font(19); [d.text(((256-(d.textbbox((0,0),t,font=f)[2]-d.textbbox((0,0),t,font=f)[0]))//2, y), t, fill=c, font=f) for y,t,f,c in [(152,"Air-pen",f1,(255,255,255)),(192,"Air will",f2,(0,195,227))]]; img.save("icon.jpg", "JPEG", quality=95, progressive=False)' || true
-          aarch64-none-elf-gcc -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -O2 -D__SWITCH__ -I$DEVKITPRO/libnx/include source/main.c -specs=$DEVKITPRO/libnx/switch.specs -L$DEVKITPRO/libnx/lib -lnx -lm -o AirPen.elf
+          aarch64-none-elf-gcc -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE -O2 -D__SWITCH__ -D_GNU_SOURCE -I$DEVKITPRO/libnx/include source/main.c -specs=$DEVKITPRO/libnx/switch.specs -L$DEVKITPRO/libnx/lib -lnx -lm -o AirPen.elf
           nacptool --create "AirPen" "likbada20133" "1.0.0" AirPen.nacp
-          if [ -s icon.jpg ]; then
-            elf2nro AirPen.elf AirPen.nro --icon=icon.jpg --nacp=AirPen.nacp
-          else
-            elf2nro AirPen.elf AirPen.nro --nacp=AirPen.nacp
-          fi
+          elf2nro AirPen.elf AirPen.nro --nacp=AirPen.nacp
       - name: Upload NRO
         uses: actions/upload-artifact@v4
         with:
