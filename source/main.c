@@ -1,35 +1,29 @@
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <stdbool.h>
 #include <math.h>
 #include <switch.h>
+#include <SDL2/SDL.h>
 
 #define SCREEN_W 1280
 #define SCREEN_H 720
 
-// Цвета RGBA8888 (little-endian: 0xAABBGGRR)
-#define COLOR_WHITE  0xFFFFFFFF
-#define COLOR_BLACK  0xFF000000
-#define COLOR_RED    0xFF0000FF
-#define COLOR_GREEN  0xFF00AA00
-#define COLOR_BLUE   0xFFFF3300
-#define COLOR_YELLOW 0xFF00DDFF
-#define COLOR_PURPLE 0xFFCC0099
-#define COLOR_GRAY   0xFFCCCCCC
+typedef struct {
+    u8 r, g, b;
+} ColorRGB;
 
-const u32 PALETTE[] = {
-    COLOR_BLACK,
-    COLOR_RED,
-    COLOR_BLUE,
-    COLOR_GREEN,
-    COLOR_YELLOW,
-    COLOR_PURPLE,
-    COLOR_WHITE // Ластик
+const ColorRGB PALETTE[] = {
+    {0, 0, 0},       // Чёрный
+    {220, 30, 30},   // Красный
+    {30, 90, 230},   // Синий
+    {20, 170, 50},   // Зелёный
+    {240, 200, 0},   // Жёлтый
+    {170, 40, 200},  // Фиолетовый
+    {255, 255, 255}  // Ластик (белый)
 };
 #define PALETTE_COUNT 7
 
-#define MAX_STROKES 256
+#define MAX_STROKES 300
 #define MAX_PTS_PER_STROKE 256
 
 typedef struct {
@@ -40,35 +34,27 @@ typedef struct {
 typedef struct {
     Pt pts[MAX_PTS_PER_STROKE];
     int count;
-    u32 color;
+    int colorIdx;
     int radius;
 } Stroke;
 
 static Stroke strokes[MAX_STROKES];
 static int strokeCount = 0;
 
-void drawBrushToBuf(u32* buf, u32 stridePixels, int cx, int cy, int radius, u32 color) {
+void drawCircle(SDL_Renderer* ren, int cx, int cy, int radius) {
     for (int dy = -radius; dy <= radius; dy++) {
-        int py = cy + dy;
-        if (py < 1 || py >= SCREEN_H - 1) continue;
-        for (int dx = -radius; dx <= radius; dx++) {
-            if (dx * dx + dy * dy <= radius * radius) {
-                int px = cx + dx;
-                if (px >= 1 && px < SCREEN_W - 1) {
-                    buf[py * stridePixels + px] = color;
-                }
-            }
-        }
+        int dx = (int)sqrtf((float)(radius * radius - dy * dy));
+        SDL_RenderDrawLine(ren, cx - dx, cy + dy, cx + dx, cy + dy);
     }
 }
 
-void drawLineToBuf(u32* buf, u32 stridePixels, int x0, int y0, int x1, int y1, int radius, u32 color) {
+void drawThickLine(SDL_Renderer* ren, int x0, int y0, int x1, int y1, int radius) {
     int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
     int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
     int err = dx + dy, e2;
 
     while (true) {
-        drawBrushToBuf(buf, stridePixels, x0, y0, radius, color);
+        drawCircle(ren, x0, y0, radius);
         if (x0 == x1 && y0 == y1) break;
         e2 = 2 * err;
         if (e2 >= dy) { err += dy; x0 += sx; }
@@ -77,17 +63,27 @@ void drawLineToBuf(u32* buf, u32 stridePixels, int x0, int y0, int x1, int y1, i
 }
 
 int main(int argc, char* argv[]) {
-    NWindow* win = nwindowGetDefault();
-    Framebuffer fb;
-    framebufferCreate(&fb, win, SCREEN_W, SCREEN_H, PIXEL_FORMAT_RGBA_8888, 2);
-    framebufferMakeLinear(&fb);
+    if (SDL_Init(SDL_INIT_VIDEO) < 0) return 0;
+
+    SDL_Window* window = SDL_CreateWindow("AirPen", 0, 0, SCREEN_W, SCREEN_H, 0);
+    if (!window) {
+        SDL_Quit();
+        return 0;
+    }
+
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+    if (!renderer) {
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 0;
+    }
 
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
     padUpdate(&pad);
 
-    // Безопасный сбор ТОЛЬКО валидных хэндлов гироскопа (защита от 2202-0709)
+    // Безопасная инициализация гироскопа
     HidSixAxisSensorHandle rawHandles[2];
     HidSixAxisSensorHandle validHandles[4];
     int validCount = 0;
@@ -119,7 +115,7 @@ int main(int argc, char* argv[]) {
     float smoothVx = 0.0f, smoothVy = 0.0f;
 
     int colorIdx = 0;
-    int brushRadius = 4;
+    int brushRadius = 5;
 
     while (appletMainLoop()) {
         padUpdate(&pad);
@@ -131,8 +127,8 @@ int main(int argc, char* argv[]) {
         if (kDown & HidNpadButton_Right) colorIdx = (colorIdx + 1) % PALETTE_COUNT;
         if (kDown & HidNpadButton_Left) colorIdx = (colorIdx - 1 + PALETTE_COUNT) % PALETTE_COUNT;
 
-        if (kDown & HidNpadButton_Up && brushRadius < 20) brushRadius += 2;
-        if (kDown & HidNpadButton_Down && brushRadius > 2) brushRadius -= 2;
+        if ((kDown & HidNpadButton_Up) && brushRadius < 22) brushRadius += 2;
+        if ((kDown & HidNpadButton_Down) && brushRadius > 2) brushRadius -= 2;
 
         if ((kDown & HidNpadButton_L) && strokeCount > 0) strokeCount--;
         if (kDown & HidNpadButton_B) strokeCount = 0;
@@ -147,7 +143,6 @@ int main(int argc, char* argv[]) {
         float gx = 0.0f, gy = 0.0f, gz = 0.0f;
         bool sensorActive = false;
 
-        // Читаем только гарантированно запущенные датчики
         for (int i = validCount - 1; i >= 0; i--) {
             HidSixAxisSensorState st = {0};
             if (hidGetSixAxisSensorStates(validHandles[i], &st, 1) > 0) {
@@ -185,7 +180,7 @@ int main(int argc, char* argv[]) {
 
         if ((kDown & HidNpadButton_R) && strokeCount < MAX_STROKES) {
             strokes[strokeCount].count = 0;
-            strokes[strokeCount].color = PALETTE[colorIdx];
+            strokes[strokeCount].colorIdx = colorIdx;
             strokes[strokeCount].radius = brushRadius;
             strokes[strokeCount].pts[0] = (Pt){ix, iy};
             strokes[strokeCount].count = 1;
@@ -203,73 +198,67 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        u32 stride = 0;
-        u32* framebuf = (u32*)framebufferBegin(&fb, &stride);
-        if (framebuf && stride > 0) {
-            u32 stridePixels = stride / sizeof(u32);
+        // Белый фон
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+        SDL_RenderClear(renderer);
 
-            for (int y = 0; y < SCREEN_H; y++) {
-                u32* row = &framebuf[y * stridePixels];
-                for (int x = 0; x < SCREEN_W; x++) {
-                    row[x] = COLOR_WHITE;
+        // Отрисовка всех линий
+        for (int s = 0; s < strokeCount; s++) {
+            Stroke* st = &strokes[s];
+            ColorRGB c = PALETTE[st->colorIdx];
+            SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, 255);
+
+            if (st->count == 1) {
+                drawCircle(renderer, st->pts[0].x, st->pts[0].y, st->radius);
+            } else {
+                for (int p = 1; p < st->count; p++) {
+                    drawThickLine(renderer,
+                                  st->pts[p - 1].x, st->pts[p - 1].y,
+                                  st->pts[p].x, st->pts[p].y,
+                                  st->radius);
                 }
-            }
-
-            for (int s = 0; s < strokeCount; s++) {
-                Stroke* st = &strokes[s];
-                if (st->count == 1) {
-                    drawBrushToBuf(framebuf, stridePixels, st->pts[0].x, st->pts[0].y, st->radius, st->color);
-                } else {
-                    for (int p = 1; p < st->count; p++) {
-                        drawLineToBuf(framebuf, stridePixels,
-                                      st->pts[p - 1].x, st->pts[p - 1].y,
-                                      st->pts[p].x, st->pts[p].y,
-                                      st->radius, st->color);
-                    }
-                }
-            }
-
-            for (int p = 0; p < PALETTE_COUNT; p++) {
-                int boxX = 20 + p * 36;
-                int boxY = 15;
-                int size = (p == colorIdx) ? 28 : 20;
-                u32 col = PALETTE[p];
-
-                for (int dy = -2; dy <= size + 1; dy++) {
-                    for (int dx = -2; dx <= size + 1; dx++) {
-                        framebuf[(boxY + dy) * stridePixels + (boxX + dx)] = COLOR_BLACK;
-                    }
-                }
-                for (int dy = 0; dy < size; dy++) {
-                    for (int dx = 0; dx < size; dx++) {
-                        framebuf[(boxY + dy) * stridePixels + (boxX + dx)] = col;
-                    }
-                }
-            }
-
-            int sizeCenterX = 20 + PALETTE_COUNT * 36 + 25;
-            int sizeCenterY = 28;
-            u32 previewCol = (colorIdx == 6) ? COLOR_GRAY : PALETTE[colorIdx];
-            drawBrushToBuf(framebuf, stridePixels, sizeCenterX, sizeCenterY, brushRadius, previewCol);
-
-            u32 statusColor = sensorActive ? COLOR_GREEN : COLOR_RED;
-            for (int sy = 15; sy < 35; sy++) {
-                for (int sx = SCREEN_W - 40; sx < SCREEN_W - 20; sx++) {
-                    framebuf[sy * stridePixels + sx] = statusColor;
-                }
-            }
-
-            int crossLen = brushRadius + 6;
-            if (crossLen > 14) crossLen = 14;
-            for (int d = -crossLen; d <= crossLen; d++) {
-                framebuf[iy * stridePixels + (ix + d)] = previewCol;
-                framebuf[(iy + d) * stridePixels + ix] = previewCol;
             }
         }
-        framebufferEnd(&fb);
+
+        // Палитра вверху слева
+        for (int p = 0; p < PALETTE_COUNT; p++) {
+            int boxX = 20 + p * 38;
+            int boxY = 15;
+            int size = (p == colorIdx) ? 30 : 22;
+
+            SDL_Rect border = { boxX - 2, boxY - 2, size + 4, size + 4 };
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+            SDL_RenderFillRect(renderer, &border);
+
+            SDL_Rect fill = { boxX, boxY, size, size };
+            SDL_SetRenderDrawColor(renderer, PALETTE[p].r, PALETTE[p].g, PALETTE[p].b, 255);
+            SDL_RenderFillRect(renderer, &fill);
+        }
+
+        // Кружок размера кисти
+        ColorRGB curCol = (colorIdx == 6) ? (ColorRGB){150, 150, 150} : PALETTE[colorIdx];
+        SDL_SetRenderDrawColor(renderer, curCol.r, curCol.g, curCol.b, 255);
+        drawCircle(renderer, 20 + PALETTE_COUNT * 38 + 25, 30, brushRadius);
+
+        // Индикатор гироскопа справа вверху
+        if (sensorActive) SDL_SetRenderDrawColor(renderer, 0, 200, 0, 255);
+        else SDL_SetRenderDrawColor(renderer, 220, 0, 0, 255);
+        SDL_Rect statusRect = { SCREEN_W - 40, 15, 22, 22 };
+        SDL_RenderFillRect(renderer, &statusRect);
+
+        // Прицел-курсор
+        SDL_SetRenderDrawColor(renderer, curCol.r, curCol.g, curCol.b, 255);
+        int crossLen = brushRadius + 6;
+        if (crossLen > 15) crossLen = 15;
+        SDL_RenderDrawLine(renderer, ix - crossLen, iy, ix + crossLen, iy);
+        SDL_RenderDrawLine(renderer, ix, iy - crossLen, ix, iy + crossLen);
+
+        SDL_RenderPresent(renderer);
     }
 
     for (int i = 0; i < validCount; i++) hidStopSixAxisSensor(validHandles[i]);
-    framebufferClose(&fb);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
     return 0;
 }
