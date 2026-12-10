@@ -58,6 +58,22 @@ void drawLine(int x0, int y0, int x1, int y1, int radius, u32 color) {
     }
 }
 
+int setupSensors(HidSixAxisSensorHandle* handles) {
+    int handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
+    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
+    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey);
+    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight);
+    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyLeft);
+
+    int validCount = 0;
+    for (int i = 0; i < handleCount; i++) {
+        if (R_SUCCEEDED(hidStartSixAxisSensor(handles[i]))) {
+            handles[validCount++] = handles[i];
+        }
+    }
+    return validCount;
+}
+
 int main(int argc, char* argv[]) {
     NWindow* win = nwindowGetDefault();
     Framebuffer fb;
@@ -70,17 +86,8 @@ int main(int argc, char* argv[]) {
     padUpdate(&pad);
 
     HidSixAxisSensorHandle handles[2];
-    int handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
-    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
-    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey);
-    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight);
-
-    int validCount = 0;
-    for (int i = 0; i < handleCount; i++) {
-        if (R_SUCCEEDED(hidStartSixAxisSensor(handles[i]))) {
-            handles[validCount++] = handles[i];
-        }
-    }
+    u32 lastStyle = padGetStyleSet(&pad);
+    int validCount = setupSensors(handles);
 
     clearCanvas();
 
@@ -92,6 +99,14 @@ int main(int argc, char* argv[]) {
 
     while (appletMainLoop()) {
         padUpdate(&pad);
+
+        u32 curStyle = padGetStyleSet(&pad);
+        if (curStyle != lastStyle) {
+            for (int i = 0; i < validCount; i++) hidStopSixAxisSensor(handles[i]);
+            lastStyle = curStyle;
+            validCount = setupSensors(handles);
+        }
+
         u64 kDown = padGetButtonsDown(&pad);
         u64 kHeld = padGetButtons(&pad);
 
@@ -143,12 +158,13 @@ int main(int argc, char* argv[]) {
         int ix = (int)curX;
         int iy = (int)curY;
 
-        if (kDown & HidNpadButton_R) {
+        u64 drawBtn = HidNpadButton_R | HidNpadButton_ZR | HidNpadButton_A;
+        if (kDown & drawBtn) {
             prevDrawX = ix;
             prevDrawY = iy;
         }
 
-        if (kHeld & HidNpadButton_R) {
+        if (kHeld & drawBtn) {
             drawLine(prevDrawX, prevDrawY, ix, iy, 4, COLOR_BLACK);
             prevDrawX = ix;
             prevDrawY = iy;
