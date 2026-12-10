@@ -21,7 +21,7 @@
 #define MAX_RAW_PTS  1024
 #define NUM_POINTS   64
 #define SQUARE_SIZE  250.0f
-#define MAX_TEXT_LEN 36
+#define MAX_TEXT_LEN 27
 
 typedef struct {
     float x;
@@ -210,17 +210,20 @@ u32 blendRGBA(u32 base, u8 tr, u8 tg, u8 tb, float alpha) {
 }
 
 void drawLiquidGlassOval(u32* buf, u32 stride, int x, int y, int w, int h, u32 tintColor, bool hasTint) {
-    int pad = 6;
+    int pad = 10;
     int x0 = x - pad, y0 = y - pad;
     int x1 = x + w + pad, y1 = y + h + pad;
-    if (x0 < 8) x0 = 8;
-    if (y0 < 8) y0 = 8;
-    if (x1 > SCREEN_W - 8) x1 = SCREEN_W - 8;
-    if (y1 > SCREEN_H - 8) y1 = SCREEN_H - 8;
+    if (x0 < 12) x0 = 12;
+    if (y0 < 12) y0 = 12;
+    if (x1 > SCREEN_W - 12) x1 = SCREEN_W - 12;
+    if (y1 > SCREEN_H - 12) y1 = SCREEN_H - 12;
 
     u8 tintR = tintColor & 0xFF;
     u8 tintG = (tintColor >> 8) & 0xFF;
     u8 tintB = (tintColor >> 16) & 0xFF;
+
+    float cx = x + w * 0.5f;
+    float cy = y + h * 0.5f;
 
     for (int py = y0; py < y1; py++) {
         float relY = (float)(py - y) / (float)h;
@@ -228,31 +231,58 @@ void drawLiquidGlassOval(u32* buf, u32 stride, int x, int y, int w, int h, u32 t
             float d = sdCapsule((float)px, (float)py, (float)x, (float)y, (float)w, (float)h);
 
             if (d <= 0.0f) {
-                u32 c0 = buf[py * stride + px];
-                u32 c1 = buf[(py - 4) * stride + (px - 4)];
-                u32 c2 = buf[(py + 4) * stride + (px + 4)];
-                u32 c3 = buf[(py - 4) * stride + (px + 4)];
-                u32 c4 = buf[(py + 4) * stride + (px - 4)];
+                float lensFactor = (d > -14.0f) ? (1.0f - (-d / 14.0f)) : 0.0f;
+                int rx = px + (int)((cx - px) * 0.12f * lensFactor);
+                int ry = py + (int)((cy - py) * 0.18f * lensFactor);
+                if (rx < 8) rx = 8;
+                if (rx > SCREEN_W - 9) rx = SCREEN_W - 9;
+                if (ry < 8) ry = 8;
+                if (ry > SCREEN_H - 9) ry = SCREEN_H - 9;
 
-                u32 br = ((c0 & 0xFF) + (c1 & 0xFF) + (c2 & 0xFF) + (c3 & 0xFF) + (c4 & 0xFF)) / 5;
-                u32 bg = (((c0 >> 8) & 0xFF) + ((c1 >> 8) & 0xFF) + ((c2 >> 8) & 0xFF) + ((c3 >> 8) & 0xFF) + ((c4 >> 8) & 0xFF)) / 5;
-                u32 bb = (((c0 >> 16) & 0xFF) + ((c1 >> 16) & 0xFF) + ((c2 >> 16) & 0xFF) + ((c3 >> 16) & 0xFF) + ((c4 >> 16) & 0xFF)) / 5;
-                u32 blurred = (0xFF << 24) | (bb << 16) | (bg << 8) | br;
+                u32 pts[9] = {
+                    buf[ry * stride + rx],
+                    buf[(ry - 6) * stride + (rx - 6)],
+                    buf[(ry + 6) * stride + (rx + 6)],
+                    buf[(ry - 6) * stride + (rx + 6)],
+                    buf[(ry + 6) * stride + (rx - 6)],
+                    buf[(ry - 6) * stride + rx],
+                    buf[(ry + 6) * stride + rx],
+                    buf[ry * stride + (rx - 6)],
+                    buf[ry * stride + (rx + 6)]
+                };
+                u32 sr = 0, sg = 0, sb = 0;
+                for (int k = 0; k < 9; k++) {
+                    sr += pts[k] & 0xFF;
+                    sg += (pts[k] >> 8) & 0xFF;
+                    sb += (pts[k] >> 16) & 0xFF;
+                }
+                u32 blurred = (0xFF << 24) | ((sb / 9) << 16) | ((sg / 9) << 8) | (sr / 9);
 
-                float edgeFactor = (d > -7.0f) ? (1.0f - (-d / 7.0f)) : 0.0f;
-                float glassAlpha = 0.42f + (1.0f - relY) * 0.16f + edgeFactor * 0.22f;
-                u32 out = blendRGBA(blurred, 255, 255, 255, glassAlpha);
+                u32 out = blendRGBA(blurred, 185, 215, 245, 0.34f);
 
-                if (hasTint) out = blendRGBA(out, tintR, tintG, tintB, 0.22f);
+                if (relY < 0.45f) {
+                    float topGloss = (0.45f - relY) * 0.75f;
+                    out = blendRGBA(out, 255, 255, 255, topGloss);
+                }
 
-                if (d > -2.5f) {
-                    float rim = (relY < 0.55f) ? 0.85f : 0.45f;
+                if (d > -7.0f && d <= -2.0f) {
+                    float depth = (1.0f - fabsf(d + 4.5f) / 2.5f) * 0.28f;
+                    out = blendRGBA(out, 90, 140, 195, depth);
+                }
+
+                if (d > -2.2f) {
+                    float rim = (relY < 0.6f) ? 0.95f : 0.65f;
                     out = blendRGBA(out, 255, 255, 255, rim);
                 }
+
+                if (hasTint) {
+                    out = blendRGBA(out, tintR, tintG, tintB, 0.28f);
+                }
                 buf[py * stride + px] = out;
-            } else if (d < 4.5f) {
-                float sh = (1.0f - d / 4.5f) * 0.12f;
-                buf[py * stride + px] = blendRGBA(buf[py * stride + px], 60, 100, 145, sh);
+            } else if (d < 8.0f) {
+                float sh = (1.0f - d / 8.0f);
+                sh = sh * sh * 0.22f;
+                buf[py * stride + px] = blendRGBA(buf[py * stride + px], 50, 95, 145, sh);
             }
         }
     }
@@ -284,17 +314,17 @@ void drawAllGlassUI(u32* buf, u32 stride) {
         for (int px = pillX; px < pillX + pillW; px++) {
             float d = sdCapsule((float)px, (float)py, (float)pillX, (float)pillY, (float)pillW, (float)pillH);
             if (d <= 0.0f) {
-                u32 c = blendRGBA(buf[py * stride + px], 255, 255, 255, 0.72f);
-                if (d > -2.0f) c = blendRGBA(c, 255, 255, 255, 0.9f);
+                u32 c = blendRGBA(buf[py * stride + px], 255, 255, 255, 0.78f);
+                if (d > -2.0f) c = blendRGBA(c, 255, 255, 255, 0.95f);
                 buf[py * stride + px] = c;
             }
         }
     }
 
-    u32 colReg = !useComicSans ? PALETTE[colorIdx] : 0xFF7A8694;
+    u32 colReg = !useComicSans ? PALETTE[colorIdx] : 0xFF6B7785;
     drawCharStyled(buf, stride, SIDE_CAP_X + 27, SIDE_CAP_Y + 46, 'A', 5, colReg, false);
 
-    u32 colCom = useComicSans ? PALETTE[colorIdx] : 0xFF7A8694;
+    u32 colCom = useComicSans ? PALETTE[colorIdx] : 0xFF6B7785;
     drawCharStyled(buf, stride, SIDE_CAP_X + 22, SIDE_CAP_Y + 154, 'A', 5, colCom, true);
 }
 
@@ -532,7 +562,7 @@ int main(int argc, char* argv[]) {
     float curX = SCREEN_W / 2.0f;
     float curY = SCREEN_H / 2.0f;
     float smoothVx = 0.0f, smoothVy = 0.0f;
-    float gyroSens = 75.0f;
+    float gyroSens = 65.0f;
     int prevDrawX = (int)curX;
     int prevDrawY = (int)curY;
     bool isDrawingStroke = false;
@@ -556,11 +586,11 @@ int main(int argc, char* argv[]) {
         if (kDown & HidNpadButton_Plus) break;
 
         if (kDown & HidNpadButton_Up) {
-            gyroSens += 15.0f;
-            if (gyroSens > 180.0f) gyroSens = 180.0f;
+            gyroSens += 10.0f;
+            if (gyroSens > 150.0f) gyroSens = 150.0f;
         }
         if (kDown & HidNpadButton_Down) {
-            gyroSens -= 15.0f;
+            gyroSens -= 10.0f;
             if (gyroSens < 30.0f) gyroSens = 30.0f;
         }
         if (kDown & HidNpadButton_Right) colorIdx = (colorIdx + 1) % 8;
@@ -581,24 +611,26 @@ int main(int argc, char* argv[]) {
             smoothVy = 0.0f;
         }
 
-        float gy = 0.0f, gz = 0.0f;
+        float gx = 0.0f, gy = 0.0f, gz = 0.0f;
         if (validCount > 0) {
             HidSixAxisSensorState st = {0};
             int idx = (validCount > 1) ? 1 : 0;
             if (hidGetSixAxisSensorStates(handles[idx], &st, 1) > 0) {
+                gx = st.angular_velocity.x;
                 gy = st.angular_velocity.y;
                 gz = st.angular_velocity.z;
             }
         }
 
-        float rawVx = -gy * 1.2f;
-        float rawVy = -gz * 1.2f;
+        // Твоя проверенная формула осей с лёгким откликом
+        float rawVx = -(gz + gy * 0.5f);
+        float rawVy = -gx;
 
-        if (fabsf(rawVx) < 0.005f) rawVx = 0.0f;
-        if (fabsf(rawVy) < 0.005f) rawVy = 0.0f;
+        if (fabsf(rawVx) < 0.008f) rawVx = 0.0f;
+        if (fabsf(rawVy) < 0.008f) rawVy = 0.0f;
 
-        smoothVx = smoothVx * 0.35f + rawVx * 0.65f;
-        smoothVy = smoothVy * 0.35f + rawVy * 0.65f;
+        smoothVx = smoothVx * 0.45f + rawVx * 0.55f;
+        smoothVy = smoothVy * 0.45f + rawVy * 0.55f;
 
         curX += smoothVx * gyroSens;
         curY += smoothVy * gyroSens;
