@@ -34,7 +34,9 @@ typedef struct {
 } GestureTemplate;
 
 static u32 bgBuffer[SCREEN_W * SCREEN_H];
+static u32 cachedScene[SCREEN_W * SCREEN_H];
 static u32 canvas[SCREEN_W * SCREEN_H];
+static bool uiDirty = true;
 
 static char recognizedText[MAX_TEXT_LEN + 1] = {0};
 static int textLen = 0;
@@ -48,6 +50,7 @@ static const u32 PALETTE[8] = {
 };
 static int colorIdx = 0;
 static bool useComicSans = true;
+static float toggleAnim = 1.0f;
 
 static int flashTimer = 0;
 static u32 flashTint = COL_GREEN;
@@ -55,7 +58,7 @@ static u32 flashTint = COL_GREEN;
 #define TOP_CAP_X 140
 #define TOP_CAP_Y 22
 #define TOP_CAP_W 960
-#define TOP_CAP_H 72
+#define TOP_CAP_H 74
 
 #define SIDE_CAP_X 1170
 #define SIDE_CAP_Y 230
@@ -93,35 +96,35 @@ static const u8 FONT_REGULAR[28][7] = {
     {0x00,0x00,0x00,0x00,0x00,0x00,0x1F}  // '_'
 };
 
-static const u8 FONT_COMIC[28][9] = {
-    {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, // ' '
-    {0x0C,0x12,0x21,0x21,0x3F,0x21,0x41,0x41,0x00}, // A
-    {0x3C,0x22,0x22,0x3E,0x21,0x21,0x21,0x3E,0x00}, // B
-    {0x1E,0x21,0x40,0x40,0x40,0x40,0x21,0x1E,0x00}, // C
-    {0x38,0x26,0x21,0x21,0x21,0x21,0x26,0x38,0x00}, // D
-    {0x3E,0x20,0x20,0x3C,0x20,0x20,0x20,0x3F,0x00}, // E
-    {0x3F,0x20,0x20,0x3C,0x20,0x20,0x20,0x20,0x00}, // F
-    {0x1E,0x21,0x40,0x40,0x4F,0x41,0x21,0x1E,0x00}, // G
-    {0x21,0x21,0x21,0x3F,0x21,0x21,0x41,0x41,0x00}, // H
-    {0x1C,0x08,0x08,0x08,0x08,0x08,0x08,0x1C,0x00}, // I
-    {0x0E,0x04,0x04,0x04,0x04,0x24,0x24,0x18,0x00}, // J
-    {0x22,0x24,0x28,0x30,0x28,0x24,0x22,0x21,0x00}, // K
-    {0x20,0x20,0x20,0x20,0x20,0x20,0x21,0x3E,0x00}, // L
-    {0x41,0x63,0x55,0x49,0x41,0x41,0x41,0x41,0x00}, // M
-    {0x21,0x31,0x29,0x25,0x23,0x21,0x21,0x21,0x00}, // N
-    {0x1E,0x21,0x41,0x41,0x41,0x41,0x21,0x1E,0x00}, // O
-    {0x3C,0x22,0x21,0x22,0x3C,0x20,0x20,0x20,0x00}, // P
-    {0x1E,0x21,0x41,0x41,0x41,0x45,0x22,0x1D,0x00}, // Q
-    {0x3C,0x22,0x21,0x22,0x3C,0x28,0x24,0x22,0x00}, // R
-    {0x1E,0x21,0x20,0x1C,0x02,0x01,0x21,0x1E,0x00}, // S
-    {0x3F,0x08,0x08,0x08,0x08,0x08,0x08,0x08,0x00}, // T
-    {0x21,0x21,0x21,0x21,0x21,0x21,0x22,0x1C,0x00}, // U
-    {0x41,0x41,0x22,0x22,0x14,0x14,0x08,0x08,0x00}, // V
-    {0x41,0x41,0x41,0x49,0x49,0x55,0x22,0x22,0x00}, // W
-    {0x41,0x22,0x14,0x08,0x14,0x22,0x41,0x00,0x00}, // X
-    {0x41,0x22,0x14,0x08,0x08,0x08,0x08,0x08,0x00}, // Y
-    {0x3F,0x02,0x04,0x08,0x10,0x20,0x21,0x3F,0x00}, // Z
-    {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x3E,0x00}  // '_'
+static const char* COMIC_STROKES[28] = {
+    "", // ' '
+    "19,40,89;36,76", // A
+    "11,19,51,62,74,55,15;55,76,88,69,19", // B
+    "82,71,40,12,15,18,49,78,87", // C
+    "11,19,51,75,88,82,59,19", // D
+    "81,11,19,79;15,65", // E
+    "81,11,19;15,65", // F
+    "82,71,40,12,15,18,59,89,85,55", // G
+    "11,19;81,89;15,85", // H
+    "31,71;51,59;39,79", // I
+    "31,81;61,67,49,29,17", // J
+    "11,19;81,15,89", // K
+    "11,19,89", // L
+    "19,11,55,81,89", // M
+    "19,11,89,81", // N
+    "51,22,15,28,59,88,85,82,51", // O
+    "19,11,61,83,65,15", // P
+    "51,22,15,28,59,88,85,82,51;67,99", // Q
+    "19,11,61,83,65,15;55,89", // R
+    "82,61,31,13,35,76,88,69,39,18", // S
+    "11,81;51,59", // T
+    "11,17,39,69,87,81", // U
+    "11,49,81", // V
+    "11,39,54,79,81", // W
+    "11,89;81,19", // X
+    "11,55,81;55,59", // Y
+    "11,81,19,89", // Z
+    "19,89" // '_'
 };
 
 
@@ -130,6 +133,35 @@ int getGlyphIndex(char c) {
     if (c >= 'A' && c <= 'Z') return (c - 'A') + 1;
     if (c == '_') return 27;
     return 0;
+}
+
+void drawSmoothCapLine(u32* buf, u32 stride, float x0, float y0, float x1, float y1, float r, u32 color) {
+    int minX = (int)floorf((x0 < x1 ? x0 : x1) - r - 1);
+    int maxX = (int)ceilf((x0 > x1 ? x0 : x1) + r + 1);
+    int minY = (int)floorf((y0 < y1 ? y0 : y1) - r - 1);
+    int maxY = (int)ceilf((y0 > y1 ? y0 : y1) + r + 1);
+    if (minX < 0) minX = 0;
+    if (minY < 0) minY = 0;
+    if (maxX >= SCREEN_W) maxX = SCREEN_W - 1;
+    if (maxY >= SCREEN_H) maxY = SCREEN_H - 1;
+
+    float vx = x1 - x0, vy = y1 - y0;
+    float lenSq = vx * vx + vy * vy;
+    float rSq = r * r;
+
+    for (int py = minY; py <= maxY; py++) {
+        for (int px = minX; px <= maxX; px++) {
+            float wx = (float)px - x0, wy = (float)py - y0;
+            float t = (lenSq > 0.0001f) ? ((wx * vx + wy * vy) / lenSq) : 0.0f;
+            if (t < 0.0f) t = 0.0f;
+            if (t > 1.0f) t = 1.0f;
+            float dx = wx - t * vx;
+            float dy = wy - t * vy;
+            if (dx * dx + dy * dy <= rSq) {
+                buf[py * stride + px] = color;
+            }
+        }
+    }
 }
 
 void drawCharStyled(u32* buf, u32 stride, int x, int y, char c, int scale, u32 color, bool comic) {
@@ -151,19 +183,36 @@ void drawCharStyled(u32* buf, u32 stride, int x, int y, char c, int scale, u32 c
             }
         }
     } else {
-        for (int r = 0; r < 9; r++) {
-            u8 line = FONT_COMIC[idx][r];
-            for (int col = 0; col < 7; col++) {
-                if (line & (1 << (6 - col))) {
-                    for (int sy = 0; sy < scale; sy++) {
-                        for (int sx = 0; sx < scale; sx++) {
-                            int px = x + col * scale + sx;
-                            int py = y + r * scale + sy;
-                            if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-                                buf[py * stride + px] = color;
-                        }
-                    }
+        const char* s = COMIC_STROKES[idx];
+        if (!s || s[0] == '\0') return;
+        float w = 5.6f * (float)scale;
+        float h = 7.2f * (float)scale;
+        float rad = 0.62f * (float)scale;
+
+        bool hasPrev = false;
+        float px = 0.0f, py = 0.0f;
+        for (int i = 0; s[i] != '\0'; ) {
+            if (s[i] == ';') {
+                hasPrev = false;
+                i++;
+            } else if (s[i] == ',') {
+                i++;
+            } else if (s[i] >= '1' && s[i] <= '9' && s[i + 1] >= '1' && s[i + 1] <= '9') {
+                float gx = (float)(s[i] - '1') / 8.0f;
+                float gy = (float)(s[i + 1] - '1') / 8.0f;
+                float cx = (float)x + gx * w - (gy - 0.5f) * (0.35f * (float)scale);
+                float cy = (float)y + gy * h;
+                if (hasPrev) {
+                    drawSmoothCapLine(buf, stride, px, py, cx, cy, rad, color);
+                } else {
+                    drawSmoothCapLine(buf, stride, cx, cy, cx, cy, rad, color);
                 }
+                px = cx;
+                py = cy;
+                hasPrev = true;
+                i += 2;
+            } else {
+                i++;
             }
         }
     }
@@ -209,6 +258,8 @@ u32 blendRGBA(u32 base, u8 tr, u8 tg, u8 tb, float alpha) {
     return (0xFF << 24) | (b << 16) | (g << 8) | r;
 }
 
+
+
 void drawLiquidGlassOval(u32* buf, u32 stride, int x, int y, int w, int h, u32 tintColor, bool hasTint) {
     int pad = 10;
     int x0 = x - pad, y0 = y - pad;
@@ -239,24 +290,20 @@ void drawLiquidGlassOval(u32* buf, u32 stride, int x, int y, int w, int h, u32 t
                 if (ry < 8) ry = 8;
                 if (ry > SCREEN_H - 9) ry = SCREEN_H - 9;
 
-                u32 pts[9] = {
+                u32 pts[5] = {
                     buf[ry * stride + rx],
                     buf[(ry - 6) * stride + (rx - 6)],
                     buf[(ry + 6) * stride + (rx + 6)],
                     buf[(ry - 6) * stride + (rx + 6)],
-                    buf[(ry + 6) * stride + (rx - 6)],
-                    buf[(ry - 6) * stride + rx],
-                    buf[(ry + 6) * stride + rx],
-                    buf[ry * stride + (rx - 6)],
-                    buf[ry * stride + (rx + 6)]
+                    buf[(ry + 6) * stride + (rx - 6)]
                 };
                 u32 sr = 0, sg = 0, sb = 0;
-                for (int k = 0; k < 9; k++) {
+                for (int k = 0; k < 5; k++) {
                     sr += pts[k] & 0xFF;
                     sg += (pts[k] >> 8) & 0xFF;
                     sb += (pts[k] >> 16) & 0xFF;
                 }
-                u32 blurred = (0xFF << 24) | ((sb / 9) << 16) | ((sg / 9) << 8) | (sr / 9);
+                u32 blurred = (0xFF << 24) | ((sb / 5) << 16) | ((sg / 5) << 8) | (sr / 5);
 
                 u32 out = blendRGBA(blurred, 185, 215, 245, 0.34f);
 
@@ -264,17 +311,14 @@ void drawLiquidGlassOval(u32* buf, u32 stride, int x, int y, int w, int h, u32 t
                     float topGloss = (0.45f - relY) * 0.75f;
                     out = blendRGBA(out, 255, 255, 255, topGloss);
                 }
-
                 if (d > -7.0f && d <= -2.0f) {
                     float depth = (1.0f - fabsf(d + 4.5f) / 2.5f) * 0.28f;
                     out = blendRGBA(out, 90, 140, 195, depth);
                 }
-
                 if (d > -2.2f) {
                     float rim = (relY < 0.6f) ? 0.95f : 0.65f;
                     out = blendRGBA(out, 255, 255, 255, rim);
                 }
-
                 if (hasTint) {
                     out = blendRGBA(out, tintR, tintG, tintB, 0.28f);
                 }
@@ -288,44 +332,59 @@ void drawLiquidGlassOval(u32* buf, u32 stride, int x, int y, int w, int h, u32 t
     }
 }
 
-void drawAllGlassUI(u32* buf, u32 stride) {
-    drawLiquidGlassOval(buf, stride, TOP_CAP_X, TOP_CAP_Y, TOP_CAP_W, TOP_CAP_H, flashTint, (flashTimer > 0));
+void rebuildCachedScene(void) {
+    memcpy(cachedScene, bgBuffer, sizeof(bgBuffer));
+
+    drawLiquidGlassOval(cachedScene, SCREEN_W, TOP_CAP_X, TOP_CAP_Y, TOP_CAP_W, TOP_CAP_H, flashTint, (flashTimer > 0));
 
     int startX = TOP_CAP_X + 34;
-    int startY = useComicSans ? (TOP_CAP_Y + 19) : (TOP_CAP_Y + 22);
+    int startY = useComicSans ? (TOP_CAP_Y + 21) : (TOP_CAP_Y + 23);
     int scale  = 4;
     int adv    = useComicSans ? (8 * scale) : (6 * scale);
 
     for (int i = 0; i < textLen; i++) {
-        drawCharStyled(buf, stride, startX + i * adv, startY, recognizedText[i], scale, PALETTE[colorIdx], useComicSans);
+        drawCharStyled(cachedScene, SCREEN_W, startX + i * adv, startY, recognizedText[i], scale, PALETTE[colorIdx], useComicSans);
     }
     if (textLen < MAX_TEXT_LEN) {
-        drawCharStyled(buf, stride, startX + textLen * adv, startY, '_', scale, PALETTE[colorIdx], useComicSans);
+        drawCharStyled(cachedScene, SCREEN_W, startX + textLen * adv, startY, '_', scale, PALETTE[colorIdx], useComicSans);
     }
 
-    drawLiquidGlassOval(buf, stride, SIDE_CAP_X, SIDE_CAP_Y, SIDE_CAP_W, SIDE_CAP_H, 0, false);
+    drawLiquidGlassOval(cachedScene, SCREEN_W, SIDE_CAP_X, SIDE_CAP_Y, SIDE_CAP_W, SIDE_CAP_H, 0, false);
+}
 
-    int pillX = SIDE_CAP_X + 8;
-    int pillW = SIDE_CAP_W - 16;
-    int pillH = 104;
-    int pillY = useComicSans ? (SIDE_CAP_Y + SIDE_CAP_H - pillH - 10) : (SIDE_CAP_Y + 10);
+void drawAnimatedToggle(u32* buf, u32 stride) {
+    float motion = sinf(toggleAnim * 3.1415926f);
+    float stretchH = motion * 26.0f;
+    float squeezeW = motion * 6.0f;
 
-    for (int py = pillY; py < pillY + pillH; py++) {
-        for (int px = pillX; px < pillX + pillW; px++) {
-            float d = sdCapsule((float)px, (float)py, (float)pillX, (float)pillY, (float)pillW, (float)pillH);
+    float basePillH = 102.0f;
+    float pillH = basePillH + stretchH;
+    float pillW = (float)(SIDE_CAP_W - 16) - squeezeW;
+    float pillX = (float)(SIDE_CAP_X + 8) + squeezeW * 0.5f;
+
+    float topY = (float)(SIDE_CAP_Y + 10);
+    float botY = (float)(SIDE_CAP_Y + SIDE_CAP_H - basePillH - 10);
+    float pillY = topY + (botY - topY) * toggleAnim - stretchH * 0.5f;
+
+    int x0 = (int)pillX - 2, x1 = (int)(pillX + pillW) + 2;
+    int y0 = (int)pillY - 2, y1 = (int)(pillY + pillH) + 2;
+
+    for (int py = y0; py <= y1; py++) {
+        for (int px = x0; px <= x1; px++) {
+            float d = sdCapsule((float)px, (float)py, pillX, pillY, pillW, pillH);
             if (d <= 0.0f) {
                 u32 c = blendRGBA(buf[py * stride + px], 255, 255, 255, 0.78f);
-                if (d > -2.0f) c = blendRGBA(c, 255, 255, 255, 0.95f);
+                if (d > -2.2f) c = blendRGBA(c, 255, 255, 255, 0.96f);
                 buf[py * stride + px] = c;
             }
         }
     }
 
-    u32 colReg = !useComicSans ? PALETTE[colorIdx] : 0xFF6B7785;
+    u32 colReg = (toggleAnim < 0.5f) ? PALETTE[colorIdx] : 0xFF6B7785;
     drawCharStyled(buf, stride, SIDE_CAP_X + 27, SIDE_CAP_Y + 46, 'A', 5, colReg, false);
 
-    u32 colCom = useComicSans ? PALETTE[colorIdx] : 0xFF6B7785;
-    drawCharStyled(buf, stride, SIDE_CAP_X + 22, SIDE_CAP_Y + 154, 'A', 5, colCom, true);
+    u32 colCom = (toggleAnim >= 0.5f) ? PALETTE[colorIdx] : 0xFF6B7785;
+    drawCharStyled(buf, stride, SIDE_CAP_X + 26, SIDE_CAP_Y + 158, 'A', 5, colCom, true);
 }
 
 
@@ -558,11 +617,13 @@ int main(int argc, char* argv[]) {
     initGradientBackground();
     initTemplates();
     clearCanvas();
+    rebuildCachedScene();
+    uiDirty = false;
 
     float curX = SCREEN_W / 2.0f;
     float curY = SCREEN_H / 2.0f;
     float smoothVx = 0.0f, smoothVy = 0.0f;
-    float gyroSens = 65.0f;
+    float gyroSens = 52.0f;
     int prevDrawX = (int)curX;
     int prevDrawY = (int)curY;
     bool isDrawingStroke = false;
@@ -570,7 +631,17 @@ int main(int argc, char* argv[]) {
     while (appletMainLoop()) {
         padUpdate(&pad);
 
-        if (flashTimer > 0) flashTimer--;
+        if (flashTimer > 0) {
+            flashTimer--;
+            if (flashTimer == 0) uiDirty = true;
+        }
+
+        float targetAnim = useComicSans ? 1.0f : 0.0f;
+        if (fabsf(toggleAnim - targetAnim) > 0.005f) {
+            toggleAnim += (targetAnim - toggleAnim) * 0.22f;
+        } else {
+            toggleAnim = targetAnim;
+        }
 
         u32 curStyle = padGetStyleSet(&pad);
         if (curStyle != lastStyle) {
@@ -586,23 +657,33 @@ int main(int argc, char* argv[]) {
         if (kDown & HidNpadButton_Plus) break;
 
         if (kDown & HidNpadButton_Up) {
-            gyroSens += 10.0f;
-            if (gyroSens > 150.0f) gyroSens = 150.0f;
+            gyroSens += 8.0f;
+            if (gyroSens > 120.0f) gyroSens = 120.0f;
         }
         if (kDown & HidNpadButton_Down) {
-            gyroSens -= 10.0f;
-            if (gyroSens < 30.0f) gyroSens = 30.0f;
+            gyroSens -= 8.0f;
+            if (gyroSens < 25.0f) gyroSens = 25.0f;
         }
-        if (kDown & HidNpadButton_Right) colorIdx = (colorIdx + 1) % 8;
-        if (kDown & HidNpadButton_Left)  colorIdx = (colorIdx + 7) % 8;
+        if (kDown & HidNpadButton_Right) {
+            colorIdx = (colorIdx + 1) % 8;
+            uiDirty = true;
+        }
+        if (kDown & HidNpadButton_Left) {
+            colorIdx = (colorIdx + 7) % 8;
+            uiDirty = true;
+        }
 
         if (kDown & HidNpadButton_B) {
             clearCanvas();
             textLen = 0;
             recognizedText[0] = '\0';
+            uiDirty = true;
         }
         if (kDown & HidNpadButton_X) {
-            if (textLen > 0) recognizedText[--textLen] = '\0';
+            if (textLen > 0) {
+                recognizedText[--textLen] = '\0';
+                uiDirty = true;
+            }
         }
         if (kDown & HidNpadButton_Y) {
             curX = SCREEN_W / 2.0f;
@@ -622,22 +703,21 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        // Твоя проверенная формула осей с лёгким откликом
         float rawVx = -(gz + gy * 0.5f);
         float rawVy = -gx;
 
-        if (fabsf(rawVx) < 0.008f) rawVx = 0.0f;
-        if (fabsf(rawVy) < 0.008f) rawVy = 0.0f;
+        if (fabsf(rawVx) < 0.005f) rawVx = 0.0f;
+        if (fabsf(rawVy) < 0.005f) rawVy = 0.0f;
 
-        smoothVx = smoothVx * 0.45f + rawVx * 0.55f;
-        smoothVy = smoothVy * 0.45f + rawVy * 0.55f;
+        smoothVx = smoothVx * 0.65f + rawVx * 0.35f;
+        smoothVy = smoothVy * 0.65f + rawVy * 0.35f;
 
         curX += smoothVx * gyroSens;
         curY += smoothVy * gyroSens;
 
         HidAnalogStickState rStick = padGetStickPos(&pad, 1);
-        if (abs(rStick.x) > 3000) curX += (rStick.x / 32767.0f) * 10.0f;
-        if (abs(rStick.y) > 3000) curY -= (rStick.y / 32767.0f) * 10.0f;
+        if (abs(rStick.x) > 3000) curX += (rStick.x / 32767.0f) * 9.0f;
+        if (abs(rStick.y) > 3000) curY -= (rStick.y / 32767.0f) * 9.0f;
 
         if (curX < 15.0f) curX = 15.0f;
         if (curX > (float)(SCREEN_W - 15)) curX = (float)(SCREEN_W - 15);
@@ -655,6 +735,7 @@ int main(int argc, char* argv[]) {
                 } else {
                     useComicSans = true;
                 }
+                uiDirty = true;
                 isDrawingStroke = false;
             } else {
                 isDrawingStroke = true;
@@ -680,18 +761,26 @@ int main(int argc, char* argv[]) {
                 if (textLen > 0) recognizedText[--textLen] = '\0';
                 flashTint = COL_ORANGE;
                 flashTimer = 14;
+                uiDirty = true;
             } else if (ch != 0 && textLen < MAX_TEXT_LEN) {
                 recognizedText[textLen++] = ch;
                 recognizedText[textLen] = '\0';
                 flashTint = COL_GREEN;
                 flashTimer = 14;
+                uiDirty = true;
             } else if (rawCount > 5) {
                 flashTint = COL_RED;
                 flashTimer = 14;
+                uiDirty = true;
             }
             clearCanvas();
             rawCount = 0;
             isDrawingStroke = false;
+        }
+
+        if (uiDirty) {
+            rebuildCachedScene();
+            uiDirty = false;
         }
 
         u32 stride;
@@ -700,14 +789,15 @@ int main(int argc, char* argv[]) {
 
         for (int y = 0; y < SCREEN_H; y++) {
             u32* dstRow = &framebuf[y * stridePixels];
-            const u32* bgRow = &bgBuffer[y * SCREEN_W];
+            const u32* scRow = &cachedScene[y * SCREEN_W];
             const u32* cvRow = &canvas[y * SCREEN_W];
+            memcpy(dstRow, scRow, SCREEN_W * sizeof(u32));
             for (int x = 0; x < SCREEN_W; x++) {
-                dstRow[x] = (cvRow[x] != 0) ? cvRow[x] : bgRow[x];
+                if (cvRow[x] != 0) dstRow[x] = cvRow[x];
             }
         }
 
-        drawAllGlassUI(framebuf, stridePixels);
+        drawAnimatedToggle(framebuf, stridePixels);
 
         u32 curCol = PALETTE[colorIdx];
         for (int d = -12; d <= 12; d++) {
