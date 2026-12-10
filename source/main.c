@@ -3,28 +3,341 @@
 #include <string.h>
 #include <stdbool.h>
 #include <math.h>
+#include <float.h>
 #include <switch.h>
 
 #define SCREEN_W 1280
 #define SCREEN_H 720
+#define TOP_BAR_H 70
 
-// Цвета в формате RGBA8888 (little-endian: 0xAABBGGRR)
-#define COLOR_WHITE 0xFFFFFFFF
-#define COLOR_BLACK 0xFF000000
-#define COLOR_RED   0xFF0000FF
-#define COLOR_GRAY  0xFFCCCCCC
+#define COLOR_WHITE  0xFFFFFFFF
+#define COLOR_BLACK  0xFF000000
+#define COLOR_RED    0xFF0000FF
+#define COLOR_BLUE   0xFFFF5500
+#define COLOR_GRAY   0xFFCCCCCC
+#define COLOR_BAR_BG 0xFFF2F2F2
+
+#define MAX_RAW_PTS 1024
+#define NUM_POINTS  64
+#define SQUARE_SIZE 250.0f
+#define MAX_TEXT_LEN 42
+
+typedef struct {
+    float x;
+    float y;
+} Point2D;
+
+typedef struct {
+    char ch;
+    Point2D pts[NUM_POINTS];
+} GestureTemplate;
 
 static u32 canvas[SCREEN_W * SCREEN_H];
+static char recognizedText[MAX_TEXT_LEN + 1] = {0};
+static int textLen = 0;
+
+static Point2D rawStroke[MAX_RAW_PTS];
+static int rawCount = 0;
+
+static const u8 FONT_5X7[][7] = {
+    {0x00,0x00,0x00,0x00,0x00,0x00,0x00}, // ' ' (0)
+    {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11}, // A (1)
+    {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E}, // B
+    {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E}, // C
+    {0x1C,0x12,0x11,0x11,0x11,0x12,0x1C}, // D
+    {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F}, // E
+    {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10}, // F
+    {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F}, // G
+    {0x11,0x11,0x11,0x1F,0x11,0x11,0x11}, // H
+    {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E}, // I
+    {0x07,0x02,0x02,0x02,0x02,0x12,0x0C}, // J
+    {0x11,0x12,0x14,0x18,0x14,0x12,0x11}, // K
+    {0x10,0x10,0x10,0x10,0x10,0x10,0x1F}, // L
+    {0x11,0x1B,0x15,0x15,0x11,0x11,0x11}, // M
+    {0x11,0x11,0x19,0x15,0x13,0x11,0x11}, // N
+    {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E}, // O
+    {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10}, // P
+    {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D}, // Q
+    {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11}, // R
+    {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}, // S
+    {0x1F,0x04,0x04,0x04,0x04,0x04,0x04}, // T
+    {0x11,0x11,0x11,0x11,0x11,0x11,0x0E}, // U
+    {0x11,0x11,0x11,0x11,0x11,0x0A,0x04}, // V
+    {0x11,0x11,0x11,0x15,0x15,0x15,0x0A}, // W
+    {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}, // X
+    {0x11,0x11,0x0A,0x04,0x04,0x04,0x04}, // Y
+    {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}, // Z (26)
+    {0x00,0x00,0x00,0x00,0x00,0x00,0x1F}  // '_' (27)
+};
+
+int getGlyphIndex(char c) {
+    if (c == ' ') return 0;
+    if (c >= 'A' && c <= 'Z') return (c - 'A') + 1;
+    if (c == '_') return 27;
+    return 0;
+}
+
+void drawCharScaled(u32* buf, u32 stridePixels, int x, int y, char c, int scale, u32 color) {
+    int idx = getGlyphIndex(c);
+    for (int row = 0; row < 7; row++) {
+        u8 line = FONT_5X7[idx][row];
+        for (int col = 0; col < 5; col++) {
+            if (line & (1 << (4 - col))) {
+                for (int sy = 0; sy < scale; sy++) {
+                    for (int sx = 0; sx < scale; sx++) {
+                        int px = x + col * scale + sx;
+                        int py = y + row * scale + sy;
+                        if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H) {
+                            buf[py * stridePixels + px] = color;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+void drawTextBar(u32* buf, u32 stridePixels) {
+    for (int y = 0; y < TOP_BAR_H; y++) {
+        for (int x = 0; x < SCREEN_W; x++) {
+            buf[y * stridePixels + x] = (y >= TOP_BAR_H - 2) ? COLOR_GRAY : COLOR_BAR_BG;
+        }
+    }
+    int startX = 24;
+    int startY = 20;
+    int scale = 4;
+    int charAdvance = 6 * scale;
+
+    for (int i = 0; i < textLen; i++) {
+        drawCharScaled(buf, stridePixels, startX + i * charAdvance, startY, recognizedText[i], scale, COLOR_BLACK);
+    }
+    if (textLen < MAX_TEXT_LEN) {
+        drawCharScaled(buf, stridePixels, startX + textLen * charAdvance, startY, '_', scale, COLOR_BLUE);
+    }
+}
+
+
+float dist2D(Point2D a, Point2D b) {
+    float dx = a.x - b.x;
+    float dy = a.y - b.y;
+    return sqrtf(dx * dx + dy * dy);
+}
+
+float pathLength(const Point2D* pts, int n) {
+    float d = 0.0f;
+    for (int i = 1; i < n; i++) {
+        d += dist2D(pts[i - 1], pts[i]);
+    }
+    return d;
+}
+
+void resamplePoints(const Point2D* src, int srcCount, Point2D* dst) {
+    float I = pathLength(src, srcCount) / (float)(NUM_POINTS - 1);
+    float D = 0.0f;
+
+    Point2D work[MAX_RAW_PTS + NUM_POINTS];
+    int workCount = srcCount;
+    if (workCount > MAX_RAW_PTS) workCount = MAX_RAW_PTS;
+    for (int i = 0; i < workCount; i++) work[i] = src[i];
+
+    dst[0] = work[0];
+    int dstCount = 1;
+
+    for (int i = 1; i < workCount && dstCount < NUM_POINTS; i++) {
+        float d = dist2D(work[i - 1], work[i]);
+        if ((D + d) >= I && d > 0.0001f) {
+            float t = (I - D) / d;
+            Point2D q = {
+                work[i - 1].x + t * (work[i].x - work[i - 1].x),
+                work[i - 1].y + t * (work[i].y - work[i - 1].y)
+            };
+            dst[dstCount++] = q;
+            work[i - 1] = q;
+            i--;
+            D = 0.0f;
+        } else {
+            D += d;
+        }
+    }
+    while (dstCount < NUM_POINTS) {
+        dst[dstCount++] = work[workCount - 1];
+    }
+}
+
+void normalizeGesture(Point2D* pts) {
+    float minX = FLT_MAX, maxX = -FLT_MAX;
+    float minY = FLT_MAX, maxY = -FLT_MAX;
+
+    for (int i = 0; i < NUM_POINTS; i++) {
+        if (pts[i].x < minX) minX = pts[i].x;
+        if (pts[i].x > maxX) maxX = pts[i].x;
+        if (pts[i].y < minY) minY = pts[i].y;
+        if (pts[i].y > maxY) maxY = pts[i].y;
+    }
+
+    float w = maxX - minX;
+    float h = maxY - minY;
+    float scaleX = (w < 15.0f) ? 1.0f : (SQUARE_SIZE / w);
+    float scaleY = (h < 15.0f) ? 1.0f : (SQUARE_SIZE / h);
+    float scale = (scaleX < scaleY) ? scaleX : scaleY;
+
+    float cx = 0.0f, cy = 0.0f;
+    for (int i = 0; i < NUM_POINTS; i++) {
+        pts[i].x *= scale;
+        pts[i].y *= scale;
+        cx += pts[i].x;
+        cy += pts[i].y;
+    }
+    cx /= NUM_POINTS;
+    cy /= NUM_POINTS;
+
+    for (int i = 0; i < NUM_POINTS; i++) {
+        pts[i].x -= cx;
+        pts[i].y -= cy;
+    }
+}
+
+float pathDistance(const Point2D* a, const Point2D* b) {
+    float d = 0.0f;
+    for (int i = 0; i < NUM_POINTS; i++) {
+        d += dist2D(a[i], b[i]);
+    }
+    return d / (float)NUM_POINTS;
+}
+
+void buildTemplateFromNodes(GestureTemplate* tmpl, char ch, const float* coords, int numNodes) {
+    tmpl->ch = ch;
+    Point2D nodes[32];
+    for (int i = 0; i < numNodes; i++) {
+        nodes[i].x = coords[i * 2];
+        nodes[i].y = coords[i * 2 + 1];
+    }
+    resamplePoints(nodes, numNodes, tmpl->pts);
+    normalizeGesture(tmpl->pts);
+}
+
+#define MAX_TEMPLATES 32
+static GestureTemplate templates[MAX_TEMPLATES];
+static int templateCount = 0;
+
+void addTemplate(char ch, const float* coords, int numNodes) {
+    if (templateCount < MAX_TEMPLATES) {
+        buildTemplateFromNodes(&templates[templateCount++], ch, coords, numNodes);
+    }
+}
+
+void initTemplates(void) {
+    templateCount = 0;
+
+    const float tA[] = {0,100, 50,0, 100,100};
+    addTemplate('A', tA, 3);
+
+    const float tB[] = {0,0, 0,100, 50,100, 70,85, 50,50, 0,50, 50,50, 70,25, 50,0, 0,0};
+    addTemplate('B', tB, 10);
+
+    const float tC[] = {100,20, 60,0, 20,10, 0,50, 20,90, 60,100, 100,80};
+    addTemplate('C', tC, 7);
+
+    const float tD[] = {0,0, 0,100, 60,95, 95,50, 60,5, 0,0};
+    addTemplate('D', tD, 6);
+
+    const float tE[] = {90,10, 30,0, 10,25, 40,50, 80,50, 40,50, 10,75, 30,100, 90,90};
+    addTemplate('E', tE, 9);
+
+    const float tG[] = {90,20, 50,0, 10,20, 0,50, 10,85, 50,100, 95,85, 95,55, 55,55};
+    addTemplate('G', tG, 9);
+
+    const float tH[] = {0,0, 0,100, 0,50, 80,50, 80,0, 80,100};
+    addTemplate('H', tH, 6);
+
+    const float tI[] = {50,0, 50,100};
+    addTemplate('I', tI, 2);
+
+    const float tJ[] = {80,0, 80,80, 55,100, 25,95, 10,75};
+    addTemplate('J', tJ, 5);
+
+    const float tK[] = {0,0, 0,100, 0,50, 80,0, 0,50, 80,100};
+    addTemplate('K', tK, 6);
+
+    const float tL[] = {0,0, 0,100, 80,100};
+    addTemplate('L', tL, 3);
+
+    const float tM[] = {0,100, 0,0, 50,60, 100,0, 100,100};
+    addTemplate('M', tM, 5);
+
+    const float tN[] = {0,100, 0,0, 90,100, 90,0};
+    addTemplate('N', tN, 4);
+
+    const float tO[] = {50,0, 10,20, 0,50, 10,80, 50,100, 90,80, 100,50, 90,20, 50,0};
+    addTemplate('O', tO, 9);
+
+    const float tP[] = {0,100, 0,0, 60,0, 85,25, 60,50, 0,50};
+    addTemplate('P', tP, 6);
+
+    const float tR[] = {0,100, 0,0, 60,0, 85,25, 60,50, 0,50, 85,100};
+    addTemplate('R', tR, 7);
+
+    const float tS[] = {85,15, 50,0, 15,15, 20,40, 80,60, 85,85, 50,100, 15,85};
+    addTemplate('S', tS, 8);
+
+    const float tU[] = {0,0, 0,80, 25,100, 65,100, 90,80, 90,0};
+    addTemplate('U', tU, 6);
+
+    const float tV[] = {0,0, 50,100, 100,0};
+    addTemplate('V', tV, 3);
+
+    const float tW[] = {0,0, 25,100, 50,40, 75,100, 100,0};
+    addTemplate('W', tW, 5);
+
+    const float tZ[] = {0,0, 100,0, 0,100, 100,100};
+    addTemplate('Z', tZ, 4);
+
+    const float tSpace[] = {0,50, 120,50};
+    addTemplate(' ', tSpace, 2);
+
+    const float tBack[] = {120,50, 0,50};
+    addTemplate('<', tBack, 2);
+}
+
+char recognizeStroke(const Point2D* raw, int count) {
+    if (count < 5 || pathLength(raw, count) < 40.0f) {
+        return 0;
+    }
+
+    Point2D candidate[NUM_POINTS];
+    resamplePoints(raw, count, candidate);
+    normalizeGesture(candidate);
+
+    float bestDist = FLT_MAX;
+    char bestChar = 0;
+
+    for (int i = 0; i < templateCount; i++) {
+        float d = pathDistance(candidate, templates[i].pts);
+        if (d < bestDist) {
+            bestDist = d;
+            bestChar = templates[i].ch;
+        }
+    }
+
+    float halfDiag = 0.5f * sqrtf(SQUARE_SIZE * SQUARE_SIZE + SQUARE_SIZE * SQUARE_SIZE);
+    float score = 1.0f - (bestDist / halfDiag);
+
+    if (score >= 0.65f) {
+        return bestChar;
+    }
+    return 0;
+}
+
 
 void clearCanvas(void) {
     for (int i = 0; i < SCREEN_W * SCREEN_H; i++) {
         canvas[i] = COLOR_WHITE;
     }
     for (int x = 0; x < SCREEN_W; x++) {
-        canvas[x] = COLOR_GRAY;
+        canvas[TOP_BAR_H * SCREEN_W + x] = COLOR_GRAY;
         canvas[(SCREEN_H - 1) * SCREEN_W + x] = COLOR_GRAY;
     }
-    for (int y = 0; y < SCREEN_H; y++) {
+    for (int y = TOP_BAR_H; y < SCREEN_H; y++) {
         canvas[y * SCREEN_W] = COLOR_GRAY;
         canvas[y * SCREEN_W + (SCREEN_W - 1)] = COLOR_GRAY;
     }
@@ -36,7 +349,7 @@ void drawBrush(int cx, int cy, int radius, u32 color) {
             if (dx * dx + dy * dy <= radius * radius) {
                 int px = cx + dx;
                 int py = cy + dy;
-                if (px >= 1 && px < SCREEN_W - 1 && py >= 1 && py < SCREEN_H - 1) {
+                if (px >= 1 && px < SCREEN_W - 1 && py >= TOP_BAR_H + 1 && py < SCREEN_H - 1) {
                     canvas[py * SCREEN_W + px] = color;
                 }
             }
@@ -63,10 +376,10 @@ int setupSensors(u32 styleSet, HidSixAxisSensorHandle* handles) {
     Result rc = MAKERESULT(Module_Libnx, LibnxError_NotFound);
 
     if (styleSet & HidNpadStyleTag_NpadHandheld) {
-        expectedCount = 1; // В Handheld строго 1 хендл!
+        expectedCount = 1;
         rc = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
     } else if (styleSet & HidNpadStyleTag_NpadJoyDual) {
-        expectedCount = 2; // Только JoyDual поддерживает 2 хендла!
+        expectedCount = 2;
         rc = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
     } else if (styleSet & HidNpadStyleTag_NpadFullKey) {
         expectedCount = 1;
@@ -105,10 +418,11 @@ int main(int argc, char* argv[]) {
     u32 lastStyle = padGetStyleSet(&pad);
     int validCount = setupSensors(lastStyle, handles);
 
+    initTemplates();
     clearCanvas();
 
     float curX = SCREEN_W / 2.0f;
-    float curY = SCREEN_H / 2.0f;
+    float curY = (SCREEN_H + TOP_BAR_H) / 2.0f;
     float smoothVx = 0.0f, smoothVy = 0.0f;
     int prevDrawX = (int)curX;
     int prevDrawY = (int)curY;
@@ -127,15 +441,23 @@ int main(int argc, char* argv[]) {
 
         u64 kDown = padGetButtonsDown(&pad);
         u64 kHeld = padGetButtons(&pad);
+        u64 kUp   = padGetButtonsUp(&pad);
 
         if (kDown & HidNpadButton_Plus) break;
 
         if (kDown & HidNpadButton_B) {
             clearCanvas();
+            textLen = 0;
+            recognizedText[0] = '\0';
+        }
+        if (kDown & HidNpadButton_X) {
+            if (textLen > 0) {
+                recognizedText[--textLen] = '\0';
+            }
         }
         if (kDown & HidNpadButton_Y) {
             curX = SCREEN_W / 2.0f;
-            curY = SCREEN_H / 2.0f;
+            curY = (SCREEN_H + TOP_BAR_H) / 2.0f;
             smoothVx = 0.0f;
             smoothVy = 0.0f;
         }
@@ -143,7 +465,7 @@ int main(int argc, char* argv[]) {
         float gx = 0.0f, gy = 0.0f, gz = 0.0f;
         if (validCount > 0) {
             HidSixAxisSensorState st = {0};
-            int idx = (validCount > 1) ? 1 : 0; // В JoyDual берём правый Joy-Con [1], в остальных [0]
+            int idx = (validCount > 1) ? 1 : 0;
             if (hidGetSixAxisSensorStates(handles[idx], &st, 1) > 0) {
                 gx = st.angular_velocity.x;
                 gy = st.angular_velocity.y;
@@ -163,14 +485,13 @@ int main(int argc, char* argv[]) {
         curX += smoothVx * 40.0f;
         curY += smoothVy * 40.0f;
 
-        // Правый стик тоже двигает курсор
         HidAnalogStickState rStick = padGetStickPos(&pad, 1);
         if (abs(rStick.x) > 3000) curX += (rStick.x / 32767.0f) * 8.0f;
         if (abs(rStick.y) > 3000) curY -= (rStick.y / 32767.0f) * 8.0f;
 
         if (curX < 15.0f) curX = 15.0f;
         if (curX > (float)(SCREEN_W - 15)) curX = (float)(SCREEN_W - 15);
-        if (curY < 15.0f) curY = 15.0f;
+        if (curY < (float)(TOP_BAR_H + 15)) curY = (float)(TOP_BAR_H + 15);
         if (curY > (float)(SCREEN_H - 15)) curY = (float)(SCREEN_H - 15);
 
         int ix = (int)curX;
@@ -180,21 +501,42 @@ int main(int argc, char* argv[]) {
         if (kDown & drawBtn) {
             prevDrawX = ix;
             prevDrawY = iy;
+            rawCount = 0;
+            rawStroke[rawCount++] = (Point2D){curX, curY};
         }
 
         if (kHeld & drawBtn) {
             drawLine(prevDrawX, prevDrawY, ix, iy, 4, COLOR_BLACK);
+            if (rawCount < MAX_RAW_PTS && (ix != prevDrawX || iy != prevDrawY)) {
+                rawStroke[rawCount++] = (Point2D){curX, curY};
+            }
             prevDrawX = ix;
             prevDrawY = iy;
+        }
+
+        if ((kUp & drawBtn) && !(kHeld & drawBtn)) {
+            char ch = recognizeStroke(rawStroke, rawCount);
+            if (ch == '<') {
+                if (textLen > 0) {
+                    recognizedText[--textLen] = '\0';
+                }
+            } else if (ch != 0 && textLen < MAX_TEXT_LEN) {
+                recognizedText[textLen++] = ch;
+                recognizedText[textLen] = '\0';
+            }
+            clearCanvas();
+            rawCount = 0;
         }
 
         u32 stride;
         u32* framebuf = (u32*)framebufferBegin(&fb, &stride);
         u32 stridePixels = stride / sizeof(u32);
 
-        for (int y = 0; y < SCREEN_H; y++) {
+        for (int y = TOP_BAR_H; y < SCREEN_H; y++) {
             memcpy(&framebuf[y * stridePixels], &canvas[y * SCREEN_W], SCREEN_W * sizeof(u32));
         }
+
+        drawTextBar(framebuf, stridePixels);
 
         for (int d = -10; d <= 10; d++) {
             framebuf[iy * stridePixels + (ix + d)] = COLOR_RED;
