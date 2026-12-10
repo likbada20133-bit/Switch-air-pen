@@ -58,15 +58,31 @@ void drawLine(int x0, int y0, int x1, int y1, int radius, u32 color) {
     }
 }
 
-int setupSensors(HidSixAxisSensorHandle* handles) {
-    int handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
-    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
-    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey);
-    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight);
-    if (handleCount == 0) handleCount = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyLeft);
+int setupSensors(u32 styleSet, HidSixAxisSensorHandle* handles) {
+    int expectedCount = 0;
+    Result rc = MAKERESULT(Module_Libnx, LibnxError_NotFound);
+
+    if (styleSet & HidNpadStyleTag_NpadHandheld) {
+        expectedCount = 1; // В Handheld строго 1 хендл!
+        rc = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld);
+    } else if (styleSet & HidNpadStyleTag_NpadJoyDual) {
+        expectedCount = 2; // Только JoyDual поддерживает 2 хендла!
+        rc = hidGetSixAxisSensorHandles(handles, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual);
+    } else if (styleSet & HidNpadStyleTag_NpadFullKey) {
+        expectedCount = 1;
+        rc = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey);
+    } else if (styleSet & HidNpadStyleTag_NpadJoyRight) {
+        expectedCount = 1;
+        rc = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight);
+    } else if (styleSet & HidNpadStyleTag_NpadJoyLeft) {
+        expectedCount = 1;
+        rc = hidGetSixAxisSensorHandles(handles, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyLeft);
+    }
+
+    if (R_FAILED(rc)) return 0;
 
     int validCount = 0;
-    for (int i = 0; i < handleCount; i++) {
+    for (int i = 0; i < expectedCount; i++) {
         if (R_SUCCEEDED(hidStartSixAxisSensor(handles[i]))) {
             handles[validCount++] = handles[i];
         }
@@ -85,9 +101,9 @@ int main(int argc, char* argv[]) {
     padInitializeDefault(&pad);
     padUpdate(&pad);
 
-    HidSixAxisSensorHandle handles[2];
+    HidSixAxisSensorHandle handles[2] = {0};
     u32 lastStyle = padGetStyleSet(&pad);
-    int validCount = setupSensors(handles);
+    int validCount = setupSensors(lastStyle, handles);
 
     clearCanvas();
 
@@ -102,9 +118,11 @@ int main(int argc, char* argv[]) {
 
         u32 curStyle = padGetStyleSet(&pad);
         if (curStyle != lastStyle) {
-            for (int i = 0; i < validCount; i++) hidStopSixAxisSensor(handles[i]);
+            for (int i = 0; i < validCount; i++) {
+                hidStopSixAxisSensor(handles[i]);
+            }
             lastStyle = curStyle;
-            validCount = setupSensors(handles);
+            validCount = setupSensors(lastStyle, handles);
         }
 
         u64 kDown = padGetButtonsDown(&pad);
@@ -125,7 +143,7 @@ int main(int argc, char* argv[]) {
         float gx = 0.0f, gy = 0.0f, gz = 0.0f;
         if (validCount > 0) {
             HidSixAxisSensorState st = {0};
-            int idx = (validCount > 1) ? 1 : 0;
+            int idx = (validCount > 1) ? 1 : 0; // В JoyDual берём правый Joy-Con [1], в остальных [0]
             if (hidGetSixAxisSensorStates(handles[idx], &st, 1) > 0) {
                 gx = st.angular_velocity.x;
                 gy = st.angular_velocity.y;
@@ -145,7 +163,7 @@ int main(int argc, char* argv[]) {
         curX += smoothVx * 40.0f;
         curY += smoothVy * 40.0f;
 
-        // Правый стик тоже двигает курсор (на случай если джойкон без гироскопа)
+        // Правый стик тоже двигает курсор
         HidAnalogStickState rStick = padGetStickPos(&pad, 1);
         if (abs(rStick.x) > 3000) curX += (rStick.x / 32767.0f) * 8.0f;
         if (abs(rStick.y) > 3000) curY -= (rStick.y / 32767.0f) * 8.0f;
@@ -186,7 +204,9 @@ int main(int argc, char* argv[]) {
         framebufferEnd(&fb);
     }
 
-    for (int i = 0; i < validCount; i++) hidStopSixAxisSensor(handles[i]);
+    for (int i = 0; i < validCount; i++) {
+        hidStopSixAxisSensor(handles[i]);
+    }
     framebufferClose(&fb);
     return 0;
 }
