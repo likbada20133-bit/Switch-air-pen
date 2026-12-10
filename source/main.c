@@ -424,6 +424,7 @@ int main(int argc, char* argv[]) {
     float curX = SCREEN_W / 2.0f;
     float curY = (SCREEN_H + TOP_BAR_H) / 2.0f;
     float smoothVx = 0.0f, smoothVy = 0.0f;
+    float gyroSens = 75.0f;
     int prevDrawX = (int)curX;
     int prevDrawY = (int)curY;
 
@@ -444,6 +445,15 @@ int main(int argc, char* argv[]) {
         u64 kUp   = padGetButtonsUp(&pad);
 
         if (kDown & HidNpadButton_Plus) break;
+
+        if (kDown & HidNpadButton_Up) {
+            gyroSens += 15.0f;
+            if (gyroSens > 180.0f) gyroSens = 180.0f;
+        }
+        if (kDown & HidNpadButton_Down) {
+            gyroSens -= 15.0f;
+            if (gyroSens < 30.0f) gyroSens = 30.0f;
+        }
 
         if (kDown & HidNpadButton_B) {
             clearCanvas();
@@ -476,18 +486,18 @@ int main(int argc, char* argv[]) {
         float rawVx = -(gz + gy * 0.5f);
         float rawVy = -gx;
 
-        if (fabsf(rawVx) < 0.02f) rawVx = 0.0f;
-        if (fabsf(rawVy) < 0.02f) rawVy = 0.0f;
+        if (fabsf(rawVx) < 0.004f) rawVx = 0.0f;
+        if (fabsf(rawVy) < 0.004f) rawVy = 0.0f;
 
-        smoothVx = smoothVx * 0.5f + rawVx * 0.5f;
-        smoothVy = smoothVy * 0.5f + rawVy * 0.5f;
+        smoothVx = smoothVx * 0.72f + rawVx * 0.28f;
+        smoothVy = smoothVy * 0.72f + rawVy * 0.28f;
 
-        curX += smoothVx * 40.0f;
-        curY += smoothVy * 40.0f;
+        curX += smoothVx * gyroSens;
+        curY += smoothVy * gyroSens;
 
         HidAnalogStickState rStick = padGetStickPos(&pad, 1);
-        if (abs(rStick.x) > 3000) curX += (rStick.x / 32767.0f) * 8.0f;
-        if (abs(rStick.y) > 3000) curY -= (rStick.y / 32767.0f) * 8.0f;
+        if (abs(rStick.x) > 3000) curX += (rStick.x / 32767.0f) * 10.0f;
+        if (abs(rStick.y) > 3000) curY -= (rStick.y / 32767.0f) * 10.0f;
 
         if (curX < 15.0f) curX = 15.0f;
         if (curX > (float)(SCREEN_W - 15)) curX = (float)(SCREEN_W - 15);
