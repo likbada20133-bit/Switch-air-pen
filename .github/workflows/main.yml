@@ -1,25 +1,68 @@
 name: Build Switch Homebrew
 
-on:
-  push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
+on: [push, pull_request]
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: devkitpro/devkitarm:latest
+    # 1. Исправлен контейнер на 64-битный devkita64
+    container: devkitpro/devkita64:latest
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
       - name: Install dependencies
-        run: dkp-pacman -Syu --noconfirm switch-libnx switch-tools && apt-get update && apt-get install -y python3-pil
+        # Обновляем пакеты Switch и ставим Pillow для генерации иконки
+        run: |
+          dkp-pacman -Syu --noconfirm switch-dev
+          apt-get update && apt-get install -y python3-pil
 
       - name: Generate Icon
-        run: python3 -c 'from PIL import Image,ImageDraw; img=Image.new("RGB",(256,256),(255,255,255)); d=ImageDraw.Draw(img); cl=lambda x,y,c:(d.ellipse((x-54,y-10,x-4,y+34),fill=c),d.ellipse((x-30,y-30,x+24,y+24),fill=c),d.ellipse((x+4,y-26,x+54,y+26),fill=c),d.ellipse((x+26,y-8,x+68,y+34),fill=c),d.rectangle((x-30,y+6,x+46,y+34),fill=c)); cl(146,82,(105,180,245)); cl(126,98,(175,220,252)); cl(106,118,(190,220,245)); cl(106,114,(255,255,255)); col=(75,145,215); sg=lambda a,b,c,e:(d.line((a,b,c,e),fill=col,width=5),d.ellipse((a-2,b-2,a+2,b+2),fill=col),d.ellipse((c-2,e-2,c+2,e+2),fill=col)); d.arc((44,186,62,206),0,360,fill=col,width=5); sg(62,186,62,206); sg(74,187,74,206); d.ellipse((71,176,77,182),fill=col); sg(86,186,86,206); d.arc((86,186,100,200),180,350,fill=col,width=5); sg(118,186,118,218); d.arc((118,186,136,206),0,360,fill=col,width=5); d.arc((146,186,164,206),35,330,fill=col,width=5); sg(146,196,163,196); sg(174,186,174,206); d.arc((174,186,190,204),180,360,fill=col,width=5); sg(190,195,190,206); img.save("icon.jpg","JPEG",quality=95)'
+        run: |
+          python3 - << 'EOF'
+          from PIL import Image, ImageDraw
+
+          img = Image.new("RGB", (256, 256), (255, 255, 255))
+          d = ImageDraw.Draw(img)
+
+          def cl(x, y, c):
+              d.ellipse((x-54, y-10, x-4, y+34), fill=c)
+              d.ellipse((x-30, y-30, x+24, y+24), fill=c)
+              d.ellipse((x+4, y-26, x+54, y+26), fill=c)
+              d.ellipse((x+26, y-8, x+68, y+34), fill=c)
+              d.rectangle((x-30, y+6, x+46, y+34), fill=c)
+
+          cl(146, 82, (105, 180, 245))
+          cl(126, 98, (175, 220, 252))
+          cl(106, 118, (190, 220, 245))
+          cl(106, 114, (255, 255, 255))
+
+          col = (75, 145, 215)
+          def sg(a, b, c, e):
+              d.line((a, b, c, e), fill=col, width=5)
+              d.ellipse((a-2, b-2, a+2, b+2), fill=col)
+              d.ellipse((c-2, e-2, c+2, e+2), fill=col)
+
+          # "air"
+          d.arc((38, 186, 56, 206), 0, 360, fill=col, width=5)
+          sg(56, 186, 56, 206)
+          sg(68, 187, 68, 206)
+          d.ellipse((65, 176, 71, 182), fill=col)
+          sg(80, 186, 80, 206)
+          d.arc((80, 186, 94, 200), 180, 350, fill=col, width=5)
+
+          # "pen" (добавлен нормальный пробел)
+          sg(118, 186, 118, 218)
+          d.arc((118, 186, 136, 206), 0, 360, fill=col, width=5)
+          d.arc((146, 186, 164, 206), 35, 330, fill=col, width=5)
+          sg(146, 196, 163, 196)
+          sg(174, 186, 174, 206)
+          d.arc((174, 186, 190, 204), 180, 360, fill=col, width=5)
+          sg(190, 195, 190, 206)
+
+          img.save("icon.jpg", "JPEG", quality=95)
+          EOF
 
       - name: Build NRO
         run: make
@@ -29,3 +72,5 @@ jobs:
         with:
           name: AirPen
           path: "*.nro"
+          # Сборка упадет, если .nro не создастся, вместо тихого пропуска
+          if-no-files-found: error
