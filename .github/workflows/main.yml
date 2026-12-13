@@ -1,47 +1,73 @@
-      - name: Generate Icon
+name: Build Switch Homebrew
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          dkp-pacman -Syu --noconfirm switch-libnx switch-tools
+          apt-get update && apt-get install -y python3-pil
+
+      - name: Generate AirPen Icon
         run: |
           python3 -c '
-          import struct, zlib
-          W, H = 256, 256
-          img = bytearray([255, 255, 255] * (W * H))
-          def circle(cx, cy, r, col, alpha=1.0):
-              for y in range(max(0, int(cy-r-2)), min(H, int(cy+r+3))):
-                  for x in range(max(0, int(cx-r-2)), min(W, int(cx+r+3))):
-                      d = ((x-cx)**2 + (y-cy)**2)**0.5
-                      if d <= r:
-                          idx = (y*W + x)*3
-                          for c in range(3):
-                              img[idx+c] = int(img[idx+c]*(1-alpha) + col[c]*alpha)
-          def cloud(ox, oy, sc, col, sh=False):
-              pts = [(-38,12,26), (-14,-6,32), (18,-4,30), (42,14,24), (0,18,28)]
-              if sh:
-                  for dx, dy, r in pts: circle(ox+dx*sc, oy+dy*sc+4, r*sc+2, (165, 205, 240), 0.35)
-              for dx, dy, r in pts: circle(ox+dx*sc, oy+dy*sc, r*sc, col, 1.0)
-          cloud(148, 86, 1.05, (110, 185, 245))
-          cloud(128, 102, 1.05, (180, 222, 252))
-          cloud(108, 118, 1.05, (255, 255, 255), sh=True)
-          glyphs = {
-              "a": ["01110","00001","01111","10001","01111"],
-              "i": ["00100","00000","00100","00100","00100"],
-              "r": ["01011","01100","01000","01000","01000"],
-              "p": ["11110","10001","11110","10000","10000"],
-              "e": ["01110","10001","11111","10000","01110"],
-              "n": ["11110","10001","10001","10001","10001"],
-              " ": ["00000","00000","00000","00000","00000"]
-          }
-          text = "air pen"
-          sx = (W - len(text)*22)//2 + 3
-          for idx_c, ch in enumerate(text):
-              g = glyphs[ch]
-              for r in range(5):
-                  for c in range(5):
-                      if g[r][c] == "1":
-                          circle(sx + idx_c*22 + c*3.5, 192 + r*3.5, 2.1, (75, 145, 215), 1.0)
-          raw = b"".join(b"\x00" + bytes(img[y*W*3:(y+1)*W*3]) for y in range(H))
-          def chunk(t, d):
-              return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
-          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
-          open("icon.png", "wb").write(png)
+          from PIL import Image, ImageDraw
+          img = Image.new("RGB", (256, 256), (255, 255, 255))
+          d = ImageDraw.Draw(img)
+          def cloud(ox, oy, c):
+              d.ellipse((ox-54, oy-10, ox-4, oy+34), fill=c)
+              d.ellipse((ox-30, oy-30, ox+24, oy+24), fill=c)
+              d.ellipse((ox+4, oy-26, ox+54, oy+26), fill=c)
+              d.ellipse((ox+26, oy-8, ox+68, oy+34), fill=c)
+              d.rectangle((ox-30, oy+6, ox+46, oy+34), fill=c)
+          cloud(146, 82, (105, 180, 245))
+          cloud(126, 98, (175, 220, 252))
+          cloud(106, 118, (190, 220, 245))
+          cloud(106, 114, (255, 255, 255))
+          col = (75, 145, 215)
+          def seg(x1, y1, x2, y2):
+              d.line((x1, y1, x2, y2), fill=col, width=5)
+              d.ellipse((x1-2, y1-2, x1+2, y1+2), fill=col)
+              d.ellipse((x2-2, y2-2, x2+2, y2+2), fill=col)
+          # a
+          d.arc((44, 186, 62, 206), 0, 360, fill=col, width=5)
+          seg(62, 186, 62, 206)
+          # i
+          seg(74, 187, 74, 206)
+          d.ellipse((71, 176, 77, 182), fill=col)
+          # r
+          seg(86, 186, 86, 206)
+          d.arc((86, 186, 100, 200), 180, 350, fill=col, width=5)
+          # p
+          seg(118, 186, 118, 218)
+          d.arc((118, 186, 136, 206), 0, 360, fill=col, width=5)
+          # e
+          d.arc((146, 186, 164, 206), 35, 330, fill=col, width=5)
+          seg(146, 196, 163, 196)
+          # n
+          seg(174, 186, 174, 206)
+          d.arc((174, 186, 190, 204), 180, 360, fill=col, width=5)
+          seg(190, 195, 190, 206)
+          img.save("icon.jpg", "JPEG", quality=95)
           '
-          apt-get update && apt-get install -y imagemagick || true
-          convert icon.png -background white -alpha remove -alpha off icon.jpg || cp icon.png icon.jpg
+
+      - name: Build NRO
+        run: make
+
+      - name: Upload NRO Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AirPen
+          path: "*.nro"
