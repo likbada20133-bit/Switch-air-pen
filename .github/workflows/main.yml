@@ -16,52 +16,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install dependencies
-        run: |
-          dkp-pacman -Syu --noconfirm switch-libnx switch-tools
-          apt-get update && apt-get install -y python3-pil
+        run: dkp-pacman -Syu --noconfirm switch-libnx switch-tools && apt-get update && apt-get install -y python3-pil
 
-      - name: Generate AirPen Icon
-        run: |
-          python3 -c '
-          from PIL import Image, ImageDraw
-          img = Image.new("RGB", (256, 256), (255, 255, 255))
-          d = ImageDraw.Draw(img)
-          def cloud(ox, oy, c):
-              d.ellipse((ox-54, oy-10, ox-4, oy+34), fill=c)
-              d.ellipse((ox-30, oy-30, ox+24, oy+24), fill=c)
-              d.ellipse((ox+4, oy-26, ox+54, oy+26), fill=c)
-              d.ellipse((ox+26, oy-8, ox+68, oy+34), fill=c)
-              d.rectangle((ox-30, oy+6, ox+46, oy+34), fill=c)
-          cloud(146, 82, (105, 180, 245))
-          cloud(126, 98, (175, 220, 252))
-          cloud(106, 118, (190, 220, 245))
-          cloud(106, 114, (255, 255, 255))
-          col = (75, 145, 215)
-          def seg(x1, y1, x2, y2):
-              d.line((x1, y1, x2, y2), fill=col, width=5)
-              d.ellipse((x1-2, y1-2, x1+2, y1+2), fill=col)
-              d.ellipse((x2-2, y2-2, x2+2, y2+2), fill=col)
-          # a
-          d.arc((44, 186, 62, 206), 0, 360, fill=col, width=5)
-          seg(62, 186, 62, 206)
-          # i
-          seg(74, 187, 74, 206)
-          d.ellipse((71, 176, 77, 182), fill=col)
-          # r
-          seg(86, 186, 86, 206)
-          d.arc((86, 186, 100, 200), 180, 350, fill=col, width=5)
-          # p
-          seg(118, 186, 118, 218)
-          d.arc((118, 186, 136, 206), 0, 360, fill=col, width=5)
-          # e
-          d.arc((146, 186, 164, 206), 35, 330, fill=col, width=5)
-          seg(146, 196, 163, 196)
-          # n
-          seg(174, 186, 174, 206)
-          d.arc((174, 186, 190, 204), 180, 360, fill=col, width=5)
-          seg(190, 195, 190, 206)
-          img.save("icon.jpg", "JPEG", quality=95)
-          '
+      - name: Generate Icon
+        run: python3 -c 'from PIL import Image,ImageDraw; img=Image.new("RGB",(256,256),(255,255,255)); d=ImageDraw.Draw(img); cl=lambda x,y,c:(d.ellipse((x-54,y-10,x-4,y+34),fill=c),d.ellipse((x-30,y-30,x+24,y+24),fill=c),d.ellipse((x+4,y-26,x+54,y+26),fill=c),d.ellipse((x+26,y-8,x+68,y+34),fill=c),d.rectangle((x-30,y+6,x+46,y+34),fill=c)); cl(146,82,(105,180,245)); cl(126,98,(175,220,252)); cl(106,118,(190,220,245)); cl(106,114,(255,255,255)); col=(75,145,215); sg=lambda a,b,c,e:(d.line((a,b,c,e),fill=col,width=5),d.ellipse((a-2,b-2,a+2,b+2),fill=col),d.ellipse((c-2,e-2,c+2,e+2),fill=col)); d.arc((44,186,62,206),0,360,fill=col,width=5); sg(62,186,62,206); sg(74,187,74,206); d.ellipse((71,176,77,182),fill=col); sg(86,186,86,206); d.arc((86,186,100,200),180,350,fill=col,width=5); sg(118,186,118,218); d.arc((118,186,136,206),0,360,fill=col,width=5); d.arc((146,186,164,206),35,330,fill=col,width=5); sg(146,196,163,196); sg(174,186,174,206); d.arc((174,186,190,204),180,360,fill=col,width=5); sg(190,195,190,206); img.save("icon.jpg","JPEG",quality=95)'
 
       - name: Build NRO
         run: make
