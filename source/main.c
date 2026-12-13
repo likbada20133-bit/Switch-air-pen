@@ -14,13 +14,14 @@
 typedef struct { float x, y; } Pt;
 typedef struct { char c; int s; Pt p[NP]; } Tmpl;
 
-static u32 bg[W*H], sc[W*H], cv[W*H], un[W*H];
-static bool canU = 0, dirty = 1, paint = 0, comic = 1;
+static u32 bg[W*H], sc[W*H], cv[W*H];
+static bool dirty = 1, comic = 1;
 static char txt[32] = {0};
 static int tLen = 0, c1 = 0, c2 = 0, sCnt = 0, wTmr = 0, cIdx = 0, fTmr = 0, tCnt = 0;
 static Pt s1[MR], s2[MR];
-static const u32 PAL[9] = {0xFF1C1C1E,0xFF2125E5,0xFF0095FF,0xFF00D6FF,0xFF34C759,0xFFFF7A00,0xFFAF52DE,0xFF374E6F,0xFF9E9EFF};
-static float mAnim = 0, fAnim = 1, cAnim = 0;
+
+static const u32 PAL[3] = {0xFF1C1C1E, 0xFF2125E5, 0xFF374E6F};
+static float fAnim = 1.0f;
 static u32 fTint = 0xFF34C759;
 static Tmpl tmpl[40];
 
@@ -112,13 +113,11 @@ void drawPill(u32* b, u32 st, float px, float py, float pw, float ph) {
 
 void rebuild(void) {
     memcpy(sc, bg, sizeof(bg));
-    glassOval(sc, W, 160, 22, 960, 74, fTint, !paint && fTmr > 0);
-    if (!paint) {
-        int adv = comic ? 32 : 24, sy = comic ? 43 : 45;
-        for (int i = 0; i < tLen; i++) drawCh(sc, W, 194+i*adv, sy, txt[i], 4, PAL[cIdx], comic);
-        if (tLen < 27) drawCh(sc, W, 194+tLen*adv, sy, '_', 4, PAL[cIdx], comic);
-    }
-    glassOval(sc, W, 32, 230, 78, 240, 0, 0); glassOval(sc, W, 1170, 230, 78, 240, 0, 0);
+    glassOval(sc, W, 140, 22, 960, 74, fTint, fTmr > 0);
+    int adv = comic ? 32 : 24, sy = comic ? 43 : 45;
+    for (int i = 0; i < tLen; i++) drawCh(sc, W, 174+i*adv, sy, txt[i], 4, PAL[cIdx], comic);
+    if (tLen < 27) drawCh(sc, W, 174+tLen*adv, sy, '_', 4, PAL[cIdx], comic);
+    glassOval(sc, W, 1170, 230, 78, 240, 0, 0);
 }
 
 float pLen(const Pt* p, int n) { float d = 0; for (int i = 1; i < n; i++) d += hypotf(p[i].x-p[i-1].x, p[i].y-p[i-1].y); return d; }
@@ -144,11 +143,11 @@ void addT(char c, int st, const char* s) {
     tmpl[tCnt].c = c; tmpl[tCnt].s = st; normResample(nd, n, tmpl[tCnt++].p);
 }
 
-void drawLn(int x0, int y0, int x1, int y1, u32 col, int r) {
+void drawLn(int x0, int y0, int x1, int y1, u32 col) {
     int dx = abs(x1-x0), sx = x0<x1?1:-1, dy = -abs(y1-y0), sy = y0<y1?1:-1, err = dx+dy;
     while (1) {
-        for (int oy = -r; oy <= r; oy++) for (int ox = -r; ox <= r; ox++)
-            if (ox*ox+oy*oy <= r*r && x0+ox >= 1 && x0+ox < W-1 && y0+oy >= 1 && y0+oy < H-1) cv[(y0+oy)*W+x0+ox] = col;
+        for (int oy = -5; oy <= 5; oy++) for (int ox = -5; ox <= 5; ox++)
+            if (ox*ox+oy*oy <= 25 && x0+ox >= 1 && x0+ox < W-1 && y0+oy >= 1 && y0+oy < H-1) cv[(y0+oy)*W+x0+ox] = col;
         if (x0 == x1 && y0 == y1) break;
         int e2 = 2*err; if (e2 >= dy) { err += dy; x0 += sx; } if (e2 <= dx) { err += dx; y0 += sy; }
     }
@@ -192,7 +191,7 @@ int main(int argc, char* argv[]) {
     while (appletMainLoop()) {
         padUpdate(&pad);
         if (fTmr > 0 && --fTmr == 0) dirty = 1;
-        if (!paint && !drw && wTmr > 0 && --wTmr == 0) {
+        if (!drw && wTmr > 0 && --wTmr == 0) {
             char ch = 0;
             if (sCnt > 0 && c1 >= 5 && pLen(s1, c1) >= 40) {
                 Pt cb[MR], cd[NP]; int tot = c1 > MR ? MR : c1; memcpy(cb, s1, tot*sizeof(Pt));
@@ -207,13 +206,11 @@ int main(int argc, char* argv[]) {
             if (ch == '<') { if (tLen > 0) txt[--tLen] = 0; fTint = 0xFF0095FF; fTmr = 14; dirty = 1; }
             else if (ch && tLen < 27) { txt[tLen++] = ch; txt[tLen] = 0; fTint = 0xFF34C759; fTmr = 14; dirty = 1; }
             else if (c1 > 5) { fTint = 0xFF2125E5; fTmr = 14; dirty = 1; }
-            memset(cv, 0, sizeof(cv)); canU = 0; c1 = c2 = sCnt = wTmr = 0;
+            memset(cv, 0, sizeof(cv)); c1 = c2 = sCnt = wTmr = 0;
         }
 
-        float tm = paint?1:0, tf = comic?1:0, tc = (float)cIdx;
-        mAnim = fabsf(mAnim-tm)>0.005f ? mAnim+(tm-mAnim)*0.22f : tm;
+        float tf = comic ? 1.0f : 0.0f;
         fAnim = fabsf(fAnim-tf)>0.005f ? fAnim+(tf-fAnim)*0.22f : tf;
-        cAnim = fabsf(cAnim-tc)>0.005f ? cAnim+(tc-cAnim)*0.25f : tc;
 
         u32 st = padGetStyleSet(&pad);
         if (st != lSt) { for (int i = 0; i < vCnt; i++) hidStopSixAxisSensor(h[i]); lSt = st; vCnt = initSens(lSt, h); }
@@ -221,82 +218,46 @@ int main(int argc, char* argv[]) {
         if (kD & HidNpadButton_Plus) break;
         if (kD & HidNpadButton_Up) sens = fminf(120, sens+8);
         if (kD & HidNpadButton_Down) sens = fmaxf(25, sens-8);
-        int mc = paint ? 9 : 8;
-        if (kD & HidNpadButton_Right) { cIdx = (cIdx+1)%mc; dirty = 1; }
-        if (kD & HidNpadButton_Left) { cIdx = (cIdx+mc-1)%mc; dirty = 1; }
-        if (kD & HidNpadButton_B) { memset(cv,0,sizeof(cv)); canU=0; c1=c2=sCnt=wTmr=0; if(!paint){tLen=0; txt[0]=0;} dirty=1; }
-        if (kD & HidNpadButton_X) { if(paint && canU){memcpy(cv,un,sizeof(cv)); canU=0;} else if(!paint && tLen>0){txt[--tLen]=0; dirty=1;} }
+        if (kD & HidNpadButton_Right) { cIdx = (cIdx+1)%3; dirty = 1; }
+        if (kD & HidNpadButton_Left) { cIdx = (cIdx+2)%3; dirty = 1; }
+        if (kD & HidNpadButton_B) { memset(cv,0,sizeof(cv)); c1=c2=sCnt=wTmr=0; tLen=0; txt[0]=0; dirty=1; }
+        if (kD & HidNpadButton_X) { if (tLen > 0) { txt[--tLen] = 0; dirty = 1; } }
         if (kD & HidNpadButton_Y) { cx = 640; cy = 360; svx = svy = 0; }
 
-        float gx=0, gy=0, gz=0, ax=0, ay=0, az=0;
-        if (vCnt > 0) {
-            HidSixAxisSensorState s={0};
-            if (hidGetSixAxisSensorStates(h[vCnt>1?1:0],&s,1)>0) {
-                gx=s.angular_velocity.x; gy=s.angular_velocity.y; gz=s.angular_velocity.z;
-                ax=s.acceleration.x; ay=s.acceleration.y; az=s.acceleration.z;
-            }
-        }
-        bool stk = (kH & HidNpadButton_StickR) != 0;
-        bool desk = stk || (fabsf(az)>0.72f && fabsf(ax)<0.45f && fabsf(ay)<0.45f);
-        float rvx = desk ? -gx*1.15f : -(gz+gy*0.5f), rvy = desk ? -gz*1.15f : -gx;
+        float gx=0, gy=0, gz=0;
+        if (vCnt > 0) { HidSixAxisSensorState s={0}; if (hidGetSixAxisSensorStates(h[vCnt>1?1:0],&s,1)>0) { gx=s.angular_velocity.x; gy=s.angular_velocity.y; gz=s.angular_velocity.z; } }
+        float rvx = -(gz+gy*0.5f), rvy = -gx;
         if (fabsf(rvx)<0.005f) rvx=0; if (fabsf(rvy)<0.005f) rvy=0;
         svx = svx*0.65f + rvx*0.35f; svy = svy*0.65f + rvy*0.35f; cx += svx*sens; cy += svy*sens;
-        if (!stk) {
-            HidAnalogStickState rs = padGetStickPos(&pad, 1);
-            if(abs(rs.x)>3000) cx+=(rs.x/32767.0f)*9;
-            if(abs(rs.y)>3000) cy-=(rs.y/32767.0f)*9;
-        }
+        HidAnalogStickState rs = padGetStickPos(&pad, 1);
+        if(abs(rs.x)>3000) cx+=(rs.x/32767.0f)*9; if(abs(rs.y)>3000) cy-=(rs.y/32767.0f)*9;
         cx = fminf(W-15, fmaxf(15, cx)); cy = fminf(H-15, fmaxf(15, cy));
 
         int ix = (int)cx, iy = (int)cy;
-        u64 btn = HidNpadButton_R|HidNpadButton_ZR|HidNpadButton_A|HidNpadButton_StickR|HidNpadButton_AnySL|HidNpadButton_AnySR;
+        u64 btn = HidNpadButton_R|HidNpadButton_ZR|HidNpadButton_A;
         if (kD & btn) {
-            if (sdCap(cx, cy, 32, 230, 78, 240) <= 6) {
-                bool np = cy >= 350;
-                if (np != paint) { paint=np; if(!paint && cIdx==8) cIdx=0; memset(cv,0,sizeof(cv)); canU=0; c1=c2=sCnt=wTmr=0; dirty=1; }
-                drw=0;
-            } else if (sdCap(cx, cy, 1170, 230, 78, 240) <= 6) { comic = cy >= 350; dirty = 1; drw = 0; }
-            else if (paint && sdCap(cx, cy, 160, 22, 960, 74) <= 6) { cIdx = (int)fminf(8, fmaxf(0, (cx-190)/100.0f)); drw = 0; }
+            if (sdCap(cx, cy, 1170, 230, 78, 240) <= 6) { comic = cy >= 350; dirty = 1; drw = 0; }
             else {
-                if (paint) { memcpy(un, cv, sizeof(cv)); canU = 1; }
                 drw = 1; px = ix; py = iy;
-                if (!paint) {
-                    if(sCnt==0){c1=0; s1[c1++]=(Pt){cx,cy}; sCnt=1;}
-                    else if(sCnt==1){c2=0; s2[c2++]=(Pt){cx,cy}; sCnt=2;}
-                }
+                if(sCnt==0){c1=0; s1[c1++]=(Pt){cx,cy}; sCnt=1;}
+                else if(sCnt==1){c2=0; s2[c2++]=(Pt){cx,cy}; sCnt=2;}
             }
         }
         if ((kH & btn) && drw) {
-            bool er = paint && cIdx == 8; drawLn(px, py, ix, iy, er?0:PAL[cIdx], er?16:5);
-            if (!paint && (ix!=px || iy!=py)) { if(sCnt==1 && c1<MR) s1[c1++]=(Pt){cx,cy}; else if(sCnt==2 && c2<MR) s2[c2++]=(Pt){cx,cy}; }
+            drawLn(px, py, ix, iy, PAL[cIdx]);
+            if (ix!=px || iy!=py) { if(sCnt==1 && c1<MR) s1[c1++]=(Pt){cx,cy}; else if(sCnt==2 && c2<MR) s2[c2++]=(Pt){cx,cy}; }
             px = ix; py = iy;
         }
-        if ((kU & btn) && !(kH & btn) && drw) { drw = 0; if (!paint) { if(sCnt==1) wTmr = 45; else if(sCnt==2) wTmr = 1; } }
+        if ((kU & btn) && !(kH & btn) && drw) { drw = 0; if(sCnt==1) wTmr = 45; else if(sCnt==2) wTmr = 1; }
 
         if (dirty) { rebuild(); dirty = 0; }
         u32 stride; u32* fbP = (u32*)framebufferBegin(&fb, &stride); u32 sp = stride/4;
         for (int y = 0; y < H; y++) { memcpy(&fbP[y*sp], &sc[y*W], W*4); for (int x = 0; x < W; x++) if (cv[y*W+x]) fbP[y*sp+x] = cv[y*W+x]; }
 
-        if (paint) {
-            float vel = fminf(1, fabsf(cIdx - cAnim)), pw = 76 + vel*24, ph = 56 - vel*5;
-            drawPill(fbP, sp, 190 + (cAnim+0.5f)*100 - pw*0.5f, 22 + (74-ph)*0.5f, pw, ph);
-            for (int i = 0; i < 9; i++) {
-                int x = (int)(190 + (i+0.5f)*100);
-                if (i < 8) { capLine(fbP, sp, x, 59, x, 59, 17, 0xFFFFFFFF); capLine(fbP, sp, x, 59, x, 59, 14.5f, PAL[i]); }
-                else { capLine(fbP, sp, x-8, 65, x+8, 53, 10, 0xFF7B85FF); capLine(fbP, sp, x-8, 65, x, 59, 9, 0xFFF5F5FF); }
-            }
-        }
-
-        float mm = sinf(mAnim*3.14159f), mf = sinf(fAnim*3.14159f);
-        drawPill(fbP, sp, 40+mm*3, 240+118*mAnim-mm*13, 62-mm*6, 102+mm*26);
+        float mf = sinf(fAnim*3.14159f);
         drawPill(fbP, sp, 1178+mf*3, 240+118*fAnim-mf*13, 62-mf*6, 102+mf*26);
-
-        u32 ac = PAL[cIdx==8?0:cIdx];
-        drawCh(fbP, sp, 59, 276, 'T', 5, mAnim<0.5f ? ac : 0xFF6B7785, 0);
-        capLine(fbP, sp, 61, 418, 80, 399, 3.6f, mAnim>=0.5f ? ac : 0xFF6B7785);
-        capLine(fbP, sp, 58, 421, 62, 417, 2.2f, mAnim>=0.5f ? ac : 0xFF6B7785);
-        drawCh(fbP, sp, 1197, 276, 'A', 5, fAnim<0.5f ? ac : 0xFF6B7785, 0);
-        drawCh(fbP, sp, 1196, 388, 'A', 5, fAnim>=0.5f ? ac : 0xFF6B7785, 1);
+        drawCh(fbP, sp, 1197, 276, 'A', 5, fAnim<0.5f ? PAL[cIdx] : 0xFF6B7785, 0);
+        drawCh(fbP, sp, 1196, 388, 'A', 5, fAnim>=0.5f ? PAL[cIdx] : 0xFF6B7785, 1);
 
         for (int d = -12; d <= 12; d++) if (abs(d) > 2) { fbP[iy*sp+ix+d] = PAL[cIdx]; fbP[(iy+d)*sp+ix] = PAL[cIdx]; }
         framebufferEnd(&fb);
