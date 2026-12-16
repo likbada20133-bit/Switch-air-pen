@@ -22,14 +22,14 @@ static Pt s1[MR], s2[MR];
 
 static const u32 PAL[3] = {0xFF1C1C1E, 0xFF2125E5, 0xFF374E6F};
 static const u32 PPAL[8] = {
-    0xFF1C1C1E, // 1. Графитовый (чёрный)
-    0xFF303BFF, // 2. Красный
-    0xFFFF7A00, // 3. Синий
-    0xFF59C734, // 4. Зелёный
-    0xFF0095FF, // 5. Оранжевый
-    0xFF00CCFF, // 6. Жёлтый
-    0xFFDE52AF, // 7. Фиолетовый
-    0xFFFFFFFF  // 8. Белый
+    0xFF1C1C1E,
+    0xFF303BFF,
+    0xFFFF7A00,
+    0xFF59C734,
+    0xFF0095FF,
+    0xFF00CCFF,
+    0xFFDE52AF,
+    0xFFFFFFFF
 };
 
 static float fAnim = 1.0f, mAnim = 0.0f;
