@@ -15,15 +15,29 @@ typedef struct { float x, y; } Pt;
 typedef struct { char c; int s; Pt p[NP]; } Tmpl;
 
 static u32 bg[W*H], sc[W*H], cv[W*H];
-static bool dirty = 1, comic = 1;
+static bool dirty = 1, comic = 1, paintMode = 0, eraser = 0;
 static char txt[32] = {0};
-static int tLen = 0, c1 = 0, c2 = 0, sCnt = 0, wTmr = 0, cIdx = 0, fTmr = 0, tCnt = 0;
+static int tLen = 0, c1 = 0, c2 = 0, sCnt = 0, wTmr = 0, cIdx = 0, pCol = 0, brushR = 5, fTmr = 0, tCnt = 0;
 static Pt s1[MR], s2[MR];
 
 static const u32 PAL[3] = {0xFF1C1C1E, 0xFF2125E5, 0xFF374E6F};
-static float fAnim = 1.0f;
+static const u32 PPAL[8] = {
+    0xFF1C1C1E, // 1. Графитовый (чёрный)
+    0xFF303BFF, // 2. Красный
+    0xFFFF7A00, // 3. Синий
+    0xFF59C734, // 4. Зелёный
+    0xFF0095FF, // 5. Оранжевый
+    0xFF00CCFF, // 6. Жёлтый
+    0xFFDE52AF, // 7. Фиолетовый
+    0xFFFFFFFF  // 8. Белый
+};
+
+static float fAnim = 1.0f, mAnim = 0.0f;
 static u32 fTint = 0xFF34C759;
 static Tmpl tmpl[40];
+
+static HidVibrationDeviceHandle vibH[2] = {0};
+static int vibCnt = 0, vibSeq = 0, vibTmr = 0;
 
 static const u8 FREG[28][7] = {
     {0,0,0,0,0,0,0},{14,17,17,31,17,17,17},{30,17,17,30,17,17,30},{14,17,16,16,16,17,14},{28,18,17,17,17,18,28},
@@ -41,6 +55,29 @@ static const char* FCOM[28] = {
     "19,11,61,83,65,15","51,22,15,28,59,88,85,82,51;67,99","19,11,61,83,65,15;55,89","82,61,31,13,35,76,88,69,39,18",
     "11,81;51,59","11,17,39,69,87,81","11,49,81","11,39,54,79,81","11,89;81,19","11,55,81;55,59","11,81,19,89","19,89"
 };
+
+void setVib(float amp, float freq) {
+    if (vibCnt <= 0) return;
+    HidVibrationValue v = {0};
+    v.amp_low = amp; v.freq_low = freq;
+    v.amp_high = amp * 0.7f; v.freq_high = freq * 2.0f;
+    HidVibrationValue vals[2] = {v, v};
+    hidSendVibrationValues(vibH, vals, vibCnt);
+}
+
+void triggerVib(int type) {
+    if (type == 1) { vibSeq = 1; vibTmr = 4; setVib(0.45f, 160.0f); }
+    else if (type == 2) { vibSeq = 3; vibTmr = 4; setVib(0.60f, 120.0f); }
+}
+
+void updateVib(void) {
+    if (vibTmr <= 0) return;
+    if (--vibTmr == 0) {
+        if (vibSeq == 1) { setVib(0.0f, 160.0f); vibSeq = 0; }
+        else if (vibSeq == 3) { setVib(0.0f, 120.0f); vibSeq = 2; vibTmr = 3; }
+        else if (vibSeq == 2) { setVib(0.60f, 120.0f); vibSeq = 1; vibTmr = 4; }
+    }
+}
 
 void capLine(u32* b, u32 st, float x0, float y0, float x1, float y1, float r, u32 col) {
     int xA = (int)fmaxf(0, floorf(fminf(x0,x1)-r-1)), xB = (int)fminf(W-1, ceilf(fmaxf(x0,x1)+r+1));
@@ -111,13 +148,47 @@ void drawPill(u32* b, u32 st, float px, float py, float pw, float ph) {
     }
 }
 
+void drawSwatch(u32* b, u32 st, int x, int y, int w, int h, u32 col, bool sel, bool isEraser) {
+    if (sel) {
+        for (int py = y - 4; py < y + h + 4; py++)
+            for (int px = x - 4; px < x + w + 4; px++)
+                b[py*st + px] = 0xFFFFFFFF;
+        for (int py = y - 2; py < y + h + 2; py++)
+            for (int px = x - 2; px < x + w + 2; px++)
+                b[py*st + px] = 0xFF1C1C1E;
+    }
+    for (int py = y; py < y + h; py++) {
+        for (int px = x; px < x + w; px++) {
+            if (!isEraser) {
+                b[py*st + px] = col;
+            } else {
+                bool chk = (((px - x) / 8) + ((py - y) / 8)) % 2 == 0;
+                b[py*st + px] = chk ? 0xFFF4F6F9 : 0xFFD5DCE4;
+            }
+        }
+    }
+    if (isEraser) {
+        capLine(b, st, x + 16, y + 10, x + w - 16, y + h - 10, 2.5f, 0xFF303BFF);
+        capLine(b, st, x + w - 16, y + 10, x + 16, y + h - 10, 2.5f, 0xFF303BFF);
+    }
+}
+
 void rebuild(void) {
     memcpy(sc, bg, sizeof(bg));
-    glassOval(sc, W, 140, 22, 960, 74, fTint, fTmr > 0);
-    int adv = comic ? 32 : 24, sy = comic ? 43 : 45;
-    for (int i = 0; i < tLen; i++) drawCh(sc, W, 174+i*adv, sy, txt[i], 4, PAL[cIdx], comic);
-    if (tLen < 27) drawCh(sc, W, 174+tLen*adv, sy, '_', 4, PAL[cIdx], comic);
-    glassOval(sc, W, 1170, 230, 78, 240, 0, 0);
+    glassOval(sc, W, 160, 22, 960, 74, fTint, !paintMode && fTmr > 0);
+    if (!paintMode) {
+        int adv = comic ? 32 : 24, sy = comic ? 43 : 45;
+        for (int i = 0; i < tLen; i++) drawCh(sc, W, 194+i*adv, sy, txt[i], 4, PAL[cIdx], comic);
+        if (tLen < 27) drawCh(sc, W, 194+tLen*adv, sy, '_', 4, PAL[cIdx], comic);
+        glassOval(sc, W, 1170, 230, 78, 240, 0, 0);
+    } else {
+        for (int i = 0; i < 9; i++) {
+            int sx = 192 + i * 100;
+            bool sel = (i < 8) ? (!eraser && pCol == i) : eraser;
+            drawSwatch(sc, W, sx, 38, 86, 42, (i < 8) ? PPAL[i] : 0, sel, i == 8);
+        }
+    }
+    glassOval(sc, W, 32, 230, 78, 240, 0, 0);
 }
 
 float pLen(const Pt* p, int n) { float d = 0; for (int i = 1; i < n; i++) d += hypotf(p[i].x-p[i-1].x, p[i].y-p[i-1].y); return d; }
@@ -143,11 +214,11 @@ void addT(char c, int st, const char* s) {
     tmpl[tCnt].c = c; tmpl[tCnt].s = st; normResample(nd, n, tmpl[tCnt++].p);
 }
 
-void drawLn(int x0, int y0, int x1, int y1, u32 col) {
-    int dx = abs(x1-x0), sx = x0<x1?1:-1, dy = -abs(y1-y0), sy = y0<y1?1:-1, err = dx+dy;
+void drawLn(int x0, int y0, int x1, int y1, u32 col, int rad) {
+    int dx = abs(x1-x0), sx = x0<x1?1:-1, dy = -abs(y1-y0), sy = y0<y1?1:-1, err = dx+dy, r2 = rad*rad;
     while (1) {
-        for (int oy = -5; oy <= 5; oy++) for (int ox = -5; ox <= 5; ox++)
-            if (ox*ox+oy*oy <= 25 && x0+ox >= 1 && x0+ox < W-1 && y0+oy >= 1 && y0+oy < H-1) cv[(y0+oy)*W+x0+ox] = col;
+        for (int oy = -rad; oy <= rad; oy++) for (int ox = -rad; ox <= rad; ox++)
+            if (ox*ox+oy*oy <= r2 && x0+ox >= 1 && x0+ox < W-1 && y0+oy >= 1 && y0+oy < H-1) cv[(y0+oy)*W+x0+ox] = col;
         if (x0 == x1 && y0 == y1) break;
         int e2 = 2*err; if (e2 >= dy) { err += dy; x0 += sx; } if (e2 <= dx) { err += dx; y0 += sy; }
     }
@@ -164,11 +235,22 @@ int initSens(u32 st, HidSixAxisSensorHandle* h) {
     int v = 0; for (int i = 0; i < cnt; i++) if (R_SUCCEEDED(hidStartSixAxisSensor(h[i]))) h[v++] = h[i]; return v;
 }
 
+int initVib(u32 st, HidVibrationDeviceHandle* vh) {
+    int cnt = 0; Result rc = 1;
+    if (st & HidNpadStyleTag_NpadHandheld) { cnt = 2; rc = hidInitializeVibrationDevices(vh, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld); }
+    else if (st & HidNpadStyleTag_NpadJoyDual) { cnt = 2; rc = hidInitializeVibrationDevices(vh, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual); }
+    else if (st & HidNpadStyleTag_NpadFullKey) { cnt = 2; rc = hidInitializeVibrationDevices(vh, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey); }
+    else if (st & HidNpadStyleTag_NpadJoyRight) { cnt = 1; rc = hidInitializeVibrationDevices(vh, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyRight); }
+    else if (st & HidNpadStyleTag_NpadJoyLeft) { cnt = 1; rc = hidInitializeVibrationDevices(vh, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyLeft); }
+    return R_SUCCEEDED(rc) ? cnt : 0;
+}
+
 
 int main(int argc, char* argv[]) {
     Framebuffer fb; framebufferCreate(&fb, nwindowGetDefault(), W, H, PIXEL_FORMAT_RGBA_8888, 2); framebufferMakeLinear(&fb);
     padConfigureInput(1, HidNpadStyleSet_NpadStandard); PadState pad; padInitializeDefault(&pad); padUpdate(&pad);
     HidSixAxisSensorHandle h[2] = {0}; u32 lSt = padGetStyleSet(&pad); int vCnt = initSens(lSt, h);
+    vibCnt = initVib(lSt, vibH);
 
     for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
         float w = fminf(1, fmaxf(0, 0.5f*((float)x/W+(float)y/H)+0.14f*sinf(x*0.0035f)*cosf(y*0.0048f)));
@@ -190,8 +272,9 @@ int main(int argc, char* argv[]) {
     float cx = 640, cy = 360, svx = 0, svy = 0, sens = 52; int px = 640, py = 360; bool drw = 0;
     while (appletMainLoop()) {
         padUpdate(&pad);
-        if (fTmr > 0 && --fTmr == 0) dirty = 1;
-        if (!drw && wTmr > 0 && --wTmr == 0) {
+        updateVib();
+        if (!paintMode && fTmr > 0 && --fTmr == 0) dirty = 1;
+        if (!paintMode && !drw && wTmr > 0 && --wTmr == 0) {
             char ch = 0;
             if (sCnt > 0 && c1 >= 5 && pLen(s1, c1) >= 40) {
                 Pt cb[MR], cd[NP]; int tot = c1 > MR ? MR : c1; memcpy(cb, s1, tot*sizeof(Pt));
@@ -203,25 +286,49 @@ int main(int argc, char* argv[]) {
                 }
                 if (1.0f - best/(125.0f*1.4142f) < 0.62f) ch = 0;
             }
-            if (ch == '<') { if (tLen > 0) txt[--tLen] = 0; fTint = 0xFF0095FF; fTmr = 14; dirty = 1; }
-            else if (ch && tLen < 27) { txt[tLen++] = ch; txt[tLen] = 0; fTint = 0xFF34C759; fTmr = 14; dirty = 1; }
-            else if (c1 > 5) { fTint = 0xFF2125E5; fTmr = 14; dirty = 1; }
+            if (ch == '<') {
+                if (tLen > 0) txt[--tLen] = 0;
+                fTint = 0xFF0095FF; fTmr = 14; dirty = 1; triggerVib(1);
+            } else if (ch && tLen < 27) {
+                txt[tLen++] = ch; txt[tLen] = 0;
+                fTint = 0xFF34C759; fTmr = 14; dirty = 1; triggerVib(1);
+            } else if (c1 > 5) {
+                fTint = 0xFF2125E5; fTmr = 14; dirty = 1; triggerVib(2);
+            }
             memset(cv, 0, sizeof(cv)); c1 = c2 = sCnt = wTmr = 0;
         }
 
         float tf = comic ? 1.0f : 0.0f;
         fAnim = fabsf(fAnim-tf)>0.005f ? fAnim+(tf-fAnim)*0.22f : tf;
+        float mfTarget = paintMode ? 1.0f : 0.0f;
+        mAnim = fabsf(mAnim-mfTarget)>0.005f ? mAnim+(mfTarget-mAnim)*0.22f : mfTarget;
 
         u32 st = padGetStyleSet(&pad);
-        if (st != lSt) { for (int i = 0; i < vCnt; i++) hidStopSixAxisSensor(h[i]); lSt = st; vCnt = initSens(lSt, h); }
+        if (st != lSt) {
+            for (int i = 0; i < vCnt; i++) hidStopSixAxisSensor(h[i]);
+            setVib(0, 160); lSt = st; vCnt = initSens(lSt, h); vibCnt = initVib(lSt, vibH);
+        }
         u64 kD = padGetButtonsDown(&pad), kH = padGetButtons(&pad), kU = padGetButtonsUp(&pad);
         if (kD & HidNpadButton_Plus) break;
         if (kD & HidNpadButton_Up) sens = fminf(120, sens+8);
         if (kD & HidNpadButton_Down) sens = fmaxf(25, sens-8);
-        if (kD & HidNpadButton_Right) { cIdx = (cIdx+1)%3; dirty = 1; }
-        if (kD & HidNpadButton_Left) { cIdx = (cIdx+2)%3; dirty = 1; }
-        if (kD & HidNpadButton_B) { memset(cv,0,sizeof(cv)); c1=c2=sCnt=wTmr=0; tLen=0; txt[0]=0; dirty=1; }
-        if (kD & HidNpadButton_X) { if (tLen > 0) { txt[--tLen] = 0; dirty = 1; } }
+        if (kD & HidNpadButton_Right) {
+            if (!paintMode) { cIdx = (cIdx+1)%3; dirty = 1; }
+            else { brushR = brushR < 24 ? brushR + 3 : 24; triggerVib(1); }
+        }
+        if (kD & HidNpadButton_Left) {
+            if (!paintMode) { cIdx = (cIdx+2)%3; dirty = 1; }
+            else { brushR = brushR > 2 ? brushR - 3 : 2; triggerVib(1); }
+        }
+        if (kD & (HidNpadButton_L | HidNpadButton_ZL)) {
+            paintMode = !paintMode; memset(cv, 0, sizeof(cv)); c1 = c2 = sCnt = wTmr = 0; drw = 0; dirty = 1; triggerVib(1);
+        }
+        if (kD & HidNpadButton_B) {
+            memset(cv,0,sizeof(cv)); c1=c2=sCnt=wTmr=0;
+            if (!paintMode) { tLen=0; txt[0]=0; }
+            dirty=1; triggerVib(1);
+        }
+        if (!paintMode && (kD & HidNpadButton_X)) { if (tLen > 0) { txt[--tLen] = 0; dirty = 1; triggerVib(1); } }
         if (kD & HidNpadButton_Y) { cx = 640; cy = 360; svx = svy = 0; }
 
         float gx=0, gy=0, gz=0;
@@ -236,32 +343,60 @@ int main(int argc, char* argv[]) {
         int ix = (int)cx, iy = (int)cy;
         u64 btn = HidNpadButton_R|HidNpadButton_ZR|HidNpadButton_A;
         if (kD & btn) {
-            if (sdCap(cx, cy, 1170, 230, 78, 240) <= 6) { comic = cy >= 350; dirty = 1; drw = 0; }
-            else {
+            if (sdCap(cx, cy, 32, 230, 78, 240) <= 6) {
+                paintMode = cy >= 350; memset(cv, 0, sizeof(cv)); c1 = c2 = sCnt = wTmr = 0; drw = 0; dirty = 1; triggerVib(1);
+            } else if (!paintMode && sdCap(cx, cy, 1170, 230, 78, 240) <= 6) {
+                comic = cy >= 350; dirty = 1; drw = 0; triggerVib(1);
+            } else if (paintMode && sdCap(cx, cy, 160, 22, 960, 74) <= 6) {
+                int idx = (int)((cx - 185) / 100);
+                if (idx >= 0 && idx < 8) { pCol = idx; eraser = 0; dirty = 1; triggerVib(1); }
+                else if (idx == 8) { eraser = 1; dirty = 1; triggerVib(1); }
+                drw = 0;
+            } else {
                 drw = 1; px = ix; py = iy;
-                if(sCnt==0){c1=0; s1[c1++]=(Pt){cx,cy}; sCnt=1;}
-                else if(sCnt==1){c2=0; s2[c2++]=(Pt){cx,cy}; sCnt=2;}
+                if (!paintMode) {
+                    if(sCnt==0){c1=0; s1[c1++]=(Pt){cx,cy}; sCnt=1;}
+                    else if(sCnt==1){c2=0; s2[c2++]=(Pt){cx,cy}; sCnt=2;}
+                }
             }
         }
         if ((kH & btn) && drw) {
-            drawLn(px, py, ix, iy, PAL[cIdx]);
-            if (ix!=px || iy!=py) { if(sCnt==1 && c1<MR) s1[c1++]=(Pt){cx,cy}; else if(sCnt==2 && c2<MR) s2[c2++]=(Pt){cx,cy}; }
+            if (!paintMode) {
+                drawLn(px, py, ix, iy, PAL[cIdx], 5);
+                if (ix!=px || iy!=py) { if(sCnt==1 && c1<MR) s1[c1++]=(Pt){cx,cy}; else if(sCnt==2 && c2<MR) s2[c2++]=(Pt){cx,cy}; }
+            } else {
+                u32 col = eraser ? 0 : PPAL[pCol];
+                int rad = eraser ? brushR + 8 : brushR;
+                drawLn(px, py, ix, iy, col, rad);
+            }
             px = ix; py = iy;
         }
-        if ((kU & btn) && !(kH & btn) && drw) { drw = 0; if(sCnt==1) wTmr = 45; else if(sCnt==2) wTmr = 1; }
+        if ((kU & btn) && !(kH & btn) && drw) {
+            drw = 0;
+            if (!paintMode) { if(sCnt==1) wTmr = 45; else if(sCnt==2) wTmr = 1; }
+        }
 
         if (dirty) { rebuild(); dirty = 0; }
         u32 stride; u32* fbP = (u32*)framebufferBegin(&fb, &stride); u32 sp = stride/4;
         for (int y = 0; y < H; y++) { memcpy(&fbP[y*sp], &sc[y*W], W*4); for (int x = 0; x < W; x++) if (cv[y*W+x]) fbP[y*sp+x] = cv[y*W+x]; }
 
-        float mf = sinf(fAnim*3.14159f);
-        drawPill(fbP, sp, 1178+mf*3, 240+118*fAnim-mf*13, 62-mf*6, 102+mf*26);
-        drawCh(fbP, sp, 1197, 276, 'A', 5, fAnim<0.5f ? PAL[cIdx] : 0xFF6B7785, 0);
-        drawCh(fbP, sp, 1196, 388, 'A', 5, fAnim>=0.5f ? PAL[cIdx] : 0xFF6B7785, 1);
+        float mm = sinf(mAnim*3.14159f);
+        drawPill(fbP, sp, 40+mm*3, 240+118*mAnim-mm*13, 62-mm*6, 102+mm*26);
+        drawCh(fbP, sp, 59, 276, 'T', 5, mAnim<0.5f ? 0xFF1C1C1E : 0xFF6B7785, 0);
+        drawCh(fbP, sp, 59, 388, 'P', 5, mAnim>=0.5f ? 0xFF1C1C1E : 0xFF6B7785, 0);
 
-        for (int d = -12; d <= 12; d++) if (abs(d) > 2) { fbP[iy*sp+ix+d] = PAL[cIdx]; fbP[(iy+d)*sp+ix] = PAL[cIdx]; }
+        if (!paintMode) {
+            float mf = sinf(fAnim*3.14159f);
+            drawPill(fbP, sp, 1178+mf*3, 240+118*fAnim-mf*13, 62-mf*6, 102+mf*26);
+            drawCh(fbP, sp, 1197, 276, 'A', 5, fAnim<0.5f ? PAL[cIdx] : 0xFF6B7785, 0);
+            drawCh(fbP, sp, 1196, 388, 'A', 5, fAnim>=0.5f ? PAL[cIdx] : 0xFF6B7785, 1);
+        }
+
+        u32 curCol = paintMode ? (eraser ? 0xFF303BFF : PPAL[pCol]) : PAL[cIdx];
+        for (int d = -12; d <= 12; d++) if (abs(d) > 2) { fbP[iy*sp+ix+d] = curCol; fbP[(iy+d)*sp+ix] = curCol; }
         framebufferEnd(&fb);
     }
+    setVib(0, 160);
     for (int i = 0; i < vCnt; i++) hidStopSixAxisSensor(h[i]);
     framebufferClose(&fb); return 0;
 }
